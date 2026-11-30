@@ -278,6 +278,10 @@ textarea.input { min-height: 140px; resize: vertical; line-height: 1.4; }
 /* ---------- Foto-Ansicht ---------- */
 .viewer { position: fixed; inset: 0; z-index: 80; background: #000; display: flex; flex-direction: column; }
 .viewer img { flex: 1; min-height: 0; width: 100%; object-fit: contain; }
+.viewer .vimg { flex: 1; min-height: 0; display: flex; }
+.viewer .vimg img { flex: 1; min-height: 0; width: 100%; height: 100%; object-fit: contain; }
+.viewer .vimg.zoom { display: block; overflow: auto; -webkit-overflow-scrolling: touch; }
+.viewer .vimg.zoom img { flex: none; height: auto; max-width: none; object-fit: fill; }
 .viewer .vbar { display: flex; gap: 10px; align-items: center; padding: calc(env(safe-area-inset-top) + 10px) 14px 10px; color: #fff; }
 .viewer .vbar .grow { font-weight: 600; }
 .viewer .vfoot { padding: 10px 14px calc(env(safe-area-inset-bottom) + 14px); color: #ddd; font-size: 14px; }
@@ -331,6 +335,18 @@ textarea.input { min-height: 140px; resize: vertical; line-height: 1.4; }
   border-radius: 20px; padding: 18px; text-align: center;
 }
 .cam .done-panel .thumbs { margin: 12px 0; }
+.cam .done-info { font-size: 13px; color: #bbb; margin: -4px 0 12px; }
+.cam .top .camswitch {
+  min-width: 44px; height: 44px; border-radius: 22px; border: 0; padding: 0 14px;
+  background: rgba(0,0,0,.5); color: #fff; font-size: 14px; font-weight: 600; white-space: nowrap;
+}
+.cam.rear .oval { display: none; }
+/* Bildschirmlicht (Frontkamera im Dunkeln): alles um das Oval wird weiß */
+.cam.light .oval { box-shadow: 0 0 0 200vmax rgba(255,255,255,.96); border-color: rgba(0,0,0,.35); }
+.cam.light .oval.ok { border-color: #000; }
+.cam.light .msg .title, .cam.light .msg .arrow { color: #111; text-shadow: none; }
+.cam.light .shutter { background: conic-gradient(#111 calc(var(--p, 0) * 1%), rgba(0,0,0,.22) 0); }
+.cam.light .shutter::after { background: #111; }
 .cam .done-panel .thumb { border-color: #333; }
 .cam .scanbox {
   position: absolute; left: 50%; top: 42%; width: 78vw; max-width: 380px; height: 30vw; max-height: 160px; transform: translate(-50%, -50%);

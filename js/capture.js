@@ -1,9 +1,16 @@
 // Geführte Fotoserie: Die Kamera läuft live, MediaPipe Face Landmarker misst
 // Kopfhaltung, Abstand und Licht. Sobald alles passt und das Bild ruhig ist,
 // löst die App selbst ein echtes Foto aus (ImageCapture.takePhoto, ab iOS 18.4).
+//
+// Auflösung: Ohne Größenangabe liefert Safari bei takePhoto() die kleinste
+// Fotogröße des aktiven Kameraformats (WebKit, AVVideoCaptureSource.mm). Darum
+// fragt die App beim ersten Mal je Kamera nacheinander große Fotogrößen an und
+// merkt sich die größte, die tatsächlich ankommt.
 
 import { FaceLandmarker, FilesetResolver } from '../vendor/mediapipe/vision_bundle.js';
 import { DISTANCE_OPTIONS } from './settings.js';
+import { kvGet, kvSet } from './db.js';
+import { processPhoto, blobDims } from './photoproc.js';
 
 const MODEL_LOCAL = new URL('../models/face_landmarker.task', import.meta.url).href;
 const MODEL_REMOTE = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
@@ -15,6 +22,13 @@ const HOLD_MS = 650;        // so lange muss alles passen, bevor ausgelöst wird
 const SIZE_TOL = 0.07;      // erlaubte Abweichung der Gesichtsgröße
 const SIDE_YAW = 35;        // Drehung für Seitenfotos in Grad (erlaubt etwa 26–45°)
 const VERT_PITCH = 18;      // Neigung für Fotos von unten/oben in Grad
+
+// Fotogrößen (Sensor quer), von groß nach klein. Die erste, die ankommt, wird gemerkt.
+const PHOTO_SIZES = [[4032, 3024], [4032, 2268], [3840, 2160], [3264, 2448], [2592, 1944], [1920, 1440], [1920, 1080]];
+const PHOTO_CAL_VERSION = 1;
+const SHARP_RETRY = 0.5;    // Foto unschärfer als die Hälfte des Üblichen → einmal neu
+const LIGHT_BELOW = 95;     // Gesicht dunkler → Bildschirm wird hell (Frontkamera)
+const CAMERA_LABEL = { user: 'Frontkamera', environment: 'Rückkamera' };
 
 export const ANGLE_DEF = {
   vorne: { title: 'Vorne', text: 'Gerade in die Kamera schauen', arrow: '' },
@@ -213,6 +227,9 @@ async function runCapture(opts, resolve) {
   const doneList = [];
   const targetSize = (DISTANCE_OPTIONS[settings.distance] || DISTANCE_OPTIONS.mittel).size;
 
+  let facing = settings.camera === 'hinten' ? 'environment' : 'user';
+  const rear = () => facing === 'environment';
+
   const root = document.createElement('div');
   root.className = 'cam';
   root.innerHTML = `
@@ -222,7 +239,7 @@ async function runCapture(opts, resolve) {
     <div class="top">
       <button class="close" data-c="close" aria-label="Schließen">✕</button>
       <div class="steps"></div>
-      <div style="width:44px"></div>
+      <button class="camswitch" data-c="cam"></button>
     </div>
     <div class="metrics" hidden></div>
     <div class="msg"><div class="arrow"></div><div class="title"></div><div class="text"></div></div>
@@ -239,9 +256,15 @@ async function runCapture(opts, resolve) {
   const elTitle = $('.msg .title'), elText = $('.msg .text'), elArrow = $('.msg .arrow');
   if (settings.showMetrics) metricsEl.hidden = false;
 
-  let stream = null, track = null, landmarker = null;
+  let stream = null, track = null, landmarker = null, imageCapture = null;
   let running = true, busy = false, raf = 0, lastRun = 0, okSince = 0;
   let history = [], lastPose = null, lastPoseAt = 0, sessionFrontPitch = null, finished = false;
+  let photoReq = null, photoInfo = null, calib = Promise.resolve(null), calibrating = false;
+  let lightOn = false, lastShot = null, starting = false, lastLm = null;
+  let sharpHist = {};
+  kvGet('sharpHist', {}).then((h) => { sharpHist = h || {}; }).catch(() => {});
+  // Zweite Gesichtserkennung für die fertigen Fotos (Zuschnitt, Schärfe)
+  const imageLm = loadImageLandmarker().catch(() => null);
 
   const small = document.createElement('canvas');
   const sctx = small.getContext('2d', { willReadFrequently: true });
@@ -276,6 +299,7 @@ async function runCapture(opts, resolve) {
     running = false;
     cancelAnimationFrame(raf);
     document.removeEventListener('visibilitychange', onVis);
+    window.removeEventListener('resize', fitOval);
     stream?.getTracks().forEach((t) => t.stop());
     root.remove();
     document.body.classList.remove('no-scroll');
@@ -291,6 +315,7 @@ async function runCapture(opts, resolve) {
     const c = b.dataset.c;
     if (c === 'close' || c === 'finish') close(finished ? 'done' : 'closed');
     else if (c === 'skip') skip();
+    else if (c === 'cam') switchCamera();
     else if (c === 'shoot') {
       const pose = performance.now() - lastPoseAt < 600 ? lastPose : null;
       shoot(current(), pose, true);
@@ -300,21 +325,109 @@ async function runCapture(opts, resolve) {
   renderSteps();
   setMsg(hint || '');
 
-  // Kamera starten
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: 'user', width: { ideal: 1920 }, height: { ideal: 1080 } },
-      audio: false,
-    });
-  } catch (e) {
-    setMsg('Kein Kamerazugriff. In den iPhone-Einstellungen Kamera für diese App erlauben.');
-    shutter.disabled = true;
-    return;
+  // ---------- Kamera ----------
+  // 4:3-Format anfragen: Dazu bietet das iPhone meist die vollen 12 MP als Foto an.
+  async function startCamera() {
+    starting = true;
+    stream?.getTracks().forEach((t) => t.stop());
+    stream = null; track = null; imageCapture = null; photoReq = null; photoInfo = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: facing }, width: { ideal: 1920 }, height: { ideal: 1440 } },
+        audio: false,
+      });
+    } catch (e) {
+      starting = false;
+      setMsg('Kein Kamerazugriff. In den iPhone-Einstellungen Kamera für diese App erlauben.');
+      shutter.disabled = true;
+      return false;
+    }
+    if (!running) { stream.getTracks().forEach((t) => t.stop()); return false; }
+    track = stream.getVideoTracks()[0];
+    video.classList.toggle('mirror', !rear());
+    root.classList.toggle('rear', rear());
+    $('.camswitch').textContent = rear() ? CAMERA_LABEL.user : CAMERA_LABEL.environment;
+    video.srcObject = stream;
+    try { await video.play(); } catch {}
+    if (typeof ImageCapture !== 'undefined') {
+      try { imageCapture = new ImageCapture(track); } catch (e) { console.warn('ImageCapture', e); }
+    }
+    calib = imageCapture ? calibrate().catch((e) => { console.warn('Kalibrierung', e); return null; }) : Promise.resolve(null);
+    starting = false;
+    return true;
   }
-  if (!running) { stream.getTracks().forEach((t) => t.stop()); return; }
-  track = stream.getVideoTracks()[0];
-  video.srcObject = stream;
-  try { await video.play(); } catch {}
+
+  // Größte Fotogröße dieser Kamera finden (einmalig, dann gespeichert)
+  async function calibrate() {
+    const all = (await kvGet('photoSize', {})) || {};
+    const known = all[facing];
+    if (known && known.v === PHOTO_CAL_VERSION) {
+      photoReq = known.req; photoInfo = known;
+      return known;
+    }
+    calibrating = true;
+    let best = null, tries = 0;
+    try {
+      for (const [w, h] of PHOTO_SIZES) {
+        if (!running || !imageCapture) return null;
+        if (best && best.w * best.h >= w * h) break;
+        if (tries >= 4) break; // höchstens 4 echte Testfotos
+        let dims;
+        try {
+          const b = await imageCapture.takePhoto({ imageWidth: w, imageHeight: h });
+          tries++;
+          dims = await blobDims(b);
+        } catch (e) { console.warn('takePhoto', w, h, e); continue; } // abgelehnt: kein Foto, zählt nicht
+        if (!best || dims.w * dims.h > best.w * best.h) best = { req: [w, h], w: dims.w, h: dims.h };
+        if (Math.max(dims.w, dims.h) >= 0.95 * w) break; // diese Größe kommt an → größte mögliche
+      }
+      if (!best && running && imageCapture) {
+        try { const d = await blobDims(await imageCapture.takePhoto()); best = { req: null, w: d.w, h: d.h }; } catch {}
+      }
+    } finally {
+      calibrating = false;
+    }
+    if (!running) return null;
+    const rec = { v: PHOTO_CAL_VERSION, req: best ? best.req : null, w: best?.w || 0, h: best?.h || 0, tries, at: Date.now() };
+    all[facing] = rec;
+    await kvSet('photoSize', all);
+    photoReq = rec.req; photoInfo = rec;
+    return rec;
+  }
+
+  let switching = false;
+  async function switchCamera() {
+    if (finished || switching) return;
+    switching = true;
+    setMsg('Kamera wird gewechselt …');
+    // laufendes Foto oder Einrichten abwarten
+    for (let i = 0; i < 100 && (busy || starting || calibrating); i++) await new Promise((r) => setTimeout(r, 100));
+    busy = true;
+    facing = rear() ? 'user' : 'environment';
+    okSince = 0; history = []; lastPose = null; setRing(0);
+    lightOn = false; root.classList.remove('light');
+    try { await opts.onCamera?.(facing); } catch {}
+    setMsg(rear() ? 'Rückkamera: Handy mit der Rückseite zum Gesicht halten' : 'Frontkamera');
+    await startCamera();
+    busy = false;
+    switching = false;
+  }
+
+  // Ovale Hilfslinie so groß wie das Gesicht beim Zielabstand (Video füllt den Bildschirm)
+  function fitOval() {
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if (!vw || !vh) return;
+    const W = root.clientWidth, H = root.clientHeight;
+    const s = Math.max(W / vw, H / vh);
+    const faceCss = targetSize * Math.min(vw, vh) * s;
+    oval.style.maxWidth = 'none';
+    oval.style.width = `${Math.round(Math.min(W * 0.92, faceCss * 1.17))}px`;
+  }
+  video.addEventListener('loadedmetadata', fitOval);
+  video.addEventListener('resize', fitOval);
+  window.addEventListener('resize', fitOval);
+
+  if (!(await startCamera())) return;
 
   // Gesichtserkennung laden
   setMsg('Gesichtserkennung wird geladen …');
@@ -376,7 +489,10 @@ async function runCapture(opts, resolve) {
       `Drehung  ${f(pose.yaw)}°   Neigung ${f(pose.pitch - r.pitch)}°\n` +
       `Kippen   ${f(pose.roll)}°   Licht ${img.brightness.toFixed(0)}\n` +
       `Schärfe  ${img.sharpness.toFixed(0)}   ${stable ? 'ruhig' : 'bewegt'}\n` +
-      `Modell   ${modelInfo.delegate || '–'}  ${video.videoWidth}×${video.videoHeight}`;
+      `Modell   ${modelInfo.delegate || '–'}  Video ${video.videoWidth}×${video.videoHeight}\n` +
+      `Foto     ${calibrating ? 'wird eingerichtet …' : photoInfo?.w ? `${photoInfo.w}×${photoInfo.h}` : imageCapture ? 'Standard' : 'Videobild'}` +
+      `${lightOn ? '   Licht an' : ''}` +
+      (lastShot ? `\nLetztes  ${lastShot.w}×${lastShot.h}, Schärfe ${Math.round(lastShot.sharp)}${lastShot.ref ? ` (üblich ${Math.round(lastShot.ref)})` : ''}` : '');
   }
 
   // ---------- Schleife ----------
@@ -398,7 +514,7 @@ async function runCapture(opts, resolve) {
     if (!lm || !W || !H) {
       okSince = 0; history = []; lastPose = null;
       oval.classList.remove('ok'); setRing(0);
-      setMsg('Gesicht in den Rahmen halten');
+      setMsg(rear() ? 'Rückseite zum Gesicht drehen' : 'Gesicht in den Rahmen halten');
       return;
     }
     const pose = computePose(lm, W, H);
@@ -407,16 +523,23 @@ async function runCapture(opts, resolve) {
     const stable = isStable(now);
     const ref = refs();
     lastPose = { ...pose, brightness: img.brightness, sharpness: img.sharpness, pitchRef: ref.pitch, videoW: W, videoH: H };
+    lastLm = { lm, aspect: W / H };
     lastPoseAt = now;
     showMetrics(pose, img, stable);
 
+    // Frontkamera im Dunkeln: Bildschirm um das Oval wird weiß und leuchtet das Gesicht an
+    if (!rear() && !lightOn && img.brightness < LIGHT_BELOW) { lightOn = true; root.classList.add('light'); }
+
+    // Rückkamera: Bildschirm ist nicht zu sehen, darum großzügigere Grenzen für Abstand und Lage
+    const rr = rear();
     let problem = null, arrow = '', matched = null;
     if (window.innerWidth > window.innerHeight * 1.05) problem = 'Handy hochkant halten';
-    else if (pose.size < targetSize - SIZE_TOL) problem = 'Etwas näher heran';
-    else if (pose.size > targetSize + SIZE_TOL) problem = 'Etwas weiter weg';
-    else if (Math.abs(pose.cx - 0.5) > 0.13 || Math.abs(pose.cy - 0.47) > 0.15) problem = 'Gesicht in die Mitte';
-    else if (Math.abs(pose.roll) > 7) problem = 'Kopf gerade halten, nicht zur Seite neigen';
-    else if (img.brightness < 70) problem = 'Zu dunkel – mehr Licht';
+    else if (calibrating) problem = 'Kamera wird eingerichtet …';
+    else if (rr ? pose.size < 0.22 : pose.size < targetSize - SIZE_TOL) problem = 'Etwas näher heran';
+    else if (rr ? pose.size > 0.72 : pose.size > targetSize + SIZE_TOL) problem = 'Etwas weiter weg';
+    else if (Math.abs(pose.cx - 0.5) > (rr ? 0.26 : 0.13) || Math.abs(pose.cy - 0.47) > (rr ? 0.26 : 0.15)) problem = 'Gesicht in die Mitte';
+    else if (Math.abs(pose.roll) > (rr ? 10 : 7)) problem = 'Kopf gerade halten, nicht zur Seite neigen';
+    else if (img.brightness < (rr ? 50 : 70)) problem = 'Zu dunkel – mehr Licht';
     else if (img.brightness > 225) problem = 'Zu hell – weniger direktes Licht';
     if (!problem) {
       matched = matchAngle(current(), pose, ref) ? current() : (queue.find((a) => matchAngle(a, pose, ref)) || null);
@@ -445,34 +568,96 @@ async function runCapture(opts, resolve) {
     return new Promise((r) => c.toBlob(r, 'image/jpeg', 0.95));
   }
 
+  // Foto in der gemerkten Größe; ohne ImageCapture ein Videobild
+  async function capturePhoto() {
+    if (imageCapture) {
+      try { await calib; } catch {}
+      try {
+        const blob = photoReq
+          ? await imageCapture.takePhoto({ imageWidth: photoReq[0], imageHeight: photoReq[1] })
+          : await imageCapture.takePhoto();
+        return { blob, method: 'takePhoto' };
+      } catch (e) { console.warn('takePhoto', e); }
+    }
+    return { blob: await grabFrame(), method: 'frame' };
+  }
+
+  async function takeAndProcess() {
+    const flash = $('.flash');
+    flash.classList.add('on');
+    setTimeout(() => flash.classList.remove('on'), 60);
+    const hint = performance.now() - lastPoseAt < 600 ? lastLm : null;
+    const r = await capturePhoto();
+    if (video.paused) video.play().catch(() => {});
+    const proc = await processPhoto(r.blob, await imageLm, hint);
+    return { ...r, proc };
+  }
+
   async function shoot(angle, pose, manual) {
     if (busy || !angle || finished) return;
     busy = true;
     okSince = 0;
     setRing(0);
-    const flash = $('.flash');
-    flash.classList.add('on');
-    setTimeout(() => flash.classList.remove('on'), 60);
-    let blob = null, method = 'frame';
-    if (typeof ImageCapture !== 'undefined' && track) {
-      try { blob = await new ImageCapture(track).takePhoto(); method = 'takePhoto'; } catch (e) { console.warn('takePhoto', e); }
+    setMsg('Foto wird gespeichert …');
+    let shot, meta;
+    try {
+      shot = await takeAndProcess();
+      // Prüfen am fertigen Foto: Passt die Kopfdrehung noch (Bewegung beim Auslösen)?
+      // Ist es deutlich unschärfer als die letzten Fotos derselben Kamera und desselben Winkels?
+      const key = `${facing}_${angle}`;
+      const hist = sharpHist[key] || [];
+      const ref = hist.length >= 5 ? median(hist) : null;
+      const check = (s) => {
+        s.moved = false;
+        if (s.proc.lm && pose) {
+          const pp = computePose(s.proc.lm, s.proc.full[0], s.proc.full[1]);
+          s.photoYaw = pp.yaw;
+          // nur der Betrag: ob Foto und Video gleich gespiegelt sind, ist nicht sicher
+          s.moved = Math.abs(Math.abs(pp.yaw) - Math.abs(pose.yaw)) > 15;
+        }
+        s.blurry = !!(s.proc.face && ref && s.proc.sharp < SHARP_RETRY * ref);
+        return s.moved || s.blurry;
+      };
+      let retried = false;
+      if (running && check(shot)) {
+        setMsg(shot.moved ? 'Bewegt – noch einmal, stillhalten' : 'Etwas unscharf – noch einmal, stillhalten');
+        await new Promise((r) => setTimeout(r, 350));
+        const second = await takeAndProcess();
+        check(second);
+        retried = true;
+        const better = (a, b) => (a.moved !== b.moved ? !a.moved : a.proc.sharp > b.proc.sharp);
+        if (better(second, shot)) shot = second;
+      }
+      if (shot.proc.face) {
+        hist.push(shot.proc.sharp);
+        while (hist.length > 20) hist.shift();
+        sharpHist[key] = hist;
+        kvSet('sharpHist', sharpHist).catch(() => {});
+      }
+      const p = shot.proc;
+      lastShot = { w: p.width, h: p.height, sharp: p.sharp, ref };
+      meta = {
+        method: shot.method, manual, autoGuided: !!landmarker, targetSize, camera: facing,
+        photoW: p.full[0], photoH: p.full[1], crop: p.crop, faceWidthPx: p.faceW, faceFrom: p.faceFrom,
+        sharpness: p.sharp, sharpnessRef: ref, retried, moved: !!shot.moved, photoYaw: round1(shot.photoYaw), screenLight: lightOn,
+        ...(pose ? {
+          yaw: round1(pose.yaw), pitch: round1(pose.pitch), pitchRef: round1(pose.pitchRef), roll: round1(pose.roll),
+          faceSize: round3(pose.size), centerX: round3(pose.cx), centerY: round3(pose.cy),
+          brightnessVideo: Math.round(pose.brightness), sharpnessVideo: Math.round(pose.sharpness),
+          videoW: pose.videoW, videoH: pose.videoH,
+        } : {}),
+      };
+    } catch (e) {
+      console.error(e);
+      setMsg('Foto fehlgeschlagen: ' + (e.message || e));
+      busy = false;
+      return;
     }
-    if (!blob) blob = await grabFrame();
-    if (video.paused) video.play().catch(() => {});
     if (!running) return;
-    const meta = {
-      method, manual, autoGuided: !!landmarker, targetSize,
-      ...(pose ? {
-        yaw: round1(pose.yaw), pitch: round1(pose.pitch), pitchRef: round1(pose.pitchRef), roll: round1(pose.roll),
-        faceSize: round3(pose.size), centerX: round3(pose.cx), centerY: round3(pose.cy),
-        brightnessVideo: Math.round(pose.brightness), sharpness: Math.round(pose.sharpness),
-        videoW: pose.videoW, videoH: pose.videoH,
-      } : {}),
-    };
     if (angle === 'vorne' && pose && !manual) sessionFrontPitch = pose.pitch;
     try {
-      const url = await opts.onPhoto(angle, blob, meta);
-      doneList.push({ angle, url });
+      const url = await opts.onPhoto(angle, shot.proc.blob, meta);
+      doneList.push({ angle, url, w: shot.proc.width, h: shot.proc.height, full: shot.proc.full });
       queue.splice(queue.indexOf(angle), 1);
     } catch (e) {
       console.error(e);
@@ -503,12 +688,16 @@ async function runCapture(opts, resolve) {
     stream?.getTracks().forEach((t) => t.stop());
     $('.bottom').remove();
     $('.msg').remove();
+    $('.camswitch')?.remove();
+    root.classList.remove('light');
     oval.remove();
     const panel = document.createElement('div');
     panel.className = 'done-panel';
+    const last = doneList[doneList.length - 1];
     panel.innerHTML = doneList.length
       ? `<div style="font-size:22px;font-weight:700">Fertig</div>
          <div class="thumbs">${doneList.map((d) => `<div class="thumb"><img src="${d.url}" alt=""><span class="tlabel">${ANGLE_DEF[d.angle].title.replace(' Gesichtsseite', '')}</span></div>`).join('')}</div>
+         <div class="done-info">${CAMERA_LABEL[facing]} · Foto ${last.full[0]}×${last.full[1]}${last.w !== last.full[0] || last.h !== last.full[1] ? `, Gesicht ${last.w}×${last.h}` : ''}</div>
          <button class="btn primary block" data-c="finish">Schließen</button>`
       : `<div style="font-size:20px;font-weight:700;margin-bottom:12px">Keine Fotos aufgenommen</div>
          <button class="btn primary block" data-c="finish">Schließen</button>`;
@@ -518,5 +707,9 @@ async function runCapture(opts, resolve) {
   raf = requestAnimationFrame(loop);
 }
 
+function median(arr) {
+  const s = [...arr].sort((a, b) => a - b), n = s.length;
+  return n ? (n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2) : 0;
+}
 function round1(v) { return v == null ? null : Math.round(v * 10) / 10; }
 function round3(v) { return v == null ? null : Math.round(v * 1000) / 1000; }

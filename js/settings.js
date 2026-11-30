@@ -24,12 +24,18 @@ export const DISTANCE_OPTIONS = {
   weit: { label: 'Weit', size: 0.37 },
 };
 
+export const CAMERA_OPTIONS = {
+  vorne: { label: 'Vorne' },
+  hinten: { label: 'Hinten' },
+};
+
 export const DEFAULT_SETTINGS = {
   angles: { vorne: true, links: true, rechts: true, unten: false, oben: false },
   inputs: { pflege: true, gefuehl: true, zucker: true, sport: true, rasur: true },
   autoShutter: true,
   showMetrics: true,
   distance: 'mittel',
+  camera: 'vorne',
   backupReminderDays: 7,
   slotSwitchHour: 14,
 };

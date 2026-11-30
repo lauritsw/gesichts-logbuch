@@ -4,6 +4,8 @@ Web-App fürs iPhone: Gesichtsfotos morgens und abends, Pflege, Hautgefühl, Zuc
 
 Version 2: Gesichtskarte aus allen Winkeln, Belichtungsausgleich, Rötung (Grundton, gereizte Haut, größere Flächen), Pickel antippen, Pickelmale, Hautgefühl-Einordnung, Inhaltsstoff-Verdacht und Auswertung (Tendenz/belastbar). Die automatische Pickelerkennung kommt mit Version 3.
 
+2.1: Fotos in voller Kameraauflösung (Safari liefert ohne Größenangabe nur die kleinste Fotogröße), Zuschnitt aufs Gesicht, Schärfe- und Bewegungsprüfung am fertigen Foto, Bildschirmlicht im Dunkeln, wahlweise Rückkamera, Gesichtskarte 1024 statt 640 Bildpunkte, Foto-Vergrößerung. Neu: Pickel nach Reizung (starke Wirkstoffe, Rasur) – zeigt die Haut Reizzeichen, werden neue Pickel der Reizung zugeordnet statt der übrigen Pflege.
+
 ## Ordner
 
 | Pfad | Inhalt |

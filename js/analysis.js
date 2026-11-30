@@ -12,6 +12,7 @@ import { ZONE_KEYS } from './facemesh-data.js';
 import { chromophoreVectors, chromophores, median, mad, mean, pctChange, meanCI } from './color.js';
 import { todayStr } from './util.js';
 import { firstUse } from './knowledge.js';
+import { activeGroup } from './inci.js';
 
 
 function dayDiff(a, b) {
@@ -255,10 +256,14 @@ export function causesBefore(map, { days, sessions, productsById, firstUseMap })
       if (!p) continue;
       const first = firstUseMap.get(e.id);
       const isNew = first && dayDiff(first, map.date) <= 5;
-      out.push(isNew ? `${p.name} (neu)` : p.name);
+      const groups = [...strongIn(p).keys()].map((g) => STRONG_SHORT[g]);
+      const extra = [...groups, ...(isNew ? ['neu'] : [])];
+      out.push({ text: extra.length ? `${p.name} (${extra.join(', ')})` : p.name, strong: groups.length > 0 });
     }
   }
-  return out;
+  // Reizquellen (Rasur, starke Wirkstoffe) zuerst
+  return out.map((x) => (typeof x === 'string' ? { text: x, strong: true } : x))
+    .sort((a, b) => Number(b.strong) - Number(a.strong)).map((x) => x.text);
 }
 
 // ---------------------------------------------------------------------------
@@ -325,6 +330,239 @@ export async function updateMarks(pimples, maps) {
     if (dirty) { await db.put('pimples', p); changed.push(p.id); }
   }
   return changed;
+}
+
+// ---------------------------------------------------------------------------
+// Pickel nach starken Wirkstoffen
+// Starke Wirkstoffe können die Hautbarriere belasten; laut AAD kann jede Reizung
+// der Haut mehr Pickel bringen. Retinoide und Säuren können außerdem in den
+// ersten Wochen eine Anfangsverschlechterung („Purging“) auslösen.
+// Gezählt werden die an einem Tag neu markierten Pickel, verglichen mit Tagen
+// ohne starken Wirkstoff in den 48 Stunden davor.
+// ---------------------------------------------------------------------------
+export const STRONG_LABEL = {
+  'Retinoid': 'Retinoid',
+  'Säure (BHA)': 'Salicylsäure (BHA)',
+  'Fruchtsäure (AHA)': 'Fruchtsäure (AHA)',
+  'Benzoylperoxid': 'Benzoylperoxid',
+};
+const STRONG_SHORT = { 'Retinoid': 'Retinoid', 'Säure (BHA)': 'Salicylsäure', 'Fruchtsäure (AHA)': 'Fruchtsäure', 'Benzoylperoxid': 'Benzoylperoxid' };
+// Reizquellen: starke Wirkstoffe und Rasur
+export const IRRITANT_LABEL = { ...STRONG_LABEL, Rasur: 'Rasur' };
+const PURGE_GROUPS = new Set(['Retinoid', 'Säure (BHA)', 'Fruchtsäure (AHA)']);
+const PURGE_DAYS = 42; // 4–6 Wochen
+const IRRITATION_ARTS = new Set(['Brennen', 'Stechen/Kribbeln', 'Spannen', 'Trockenheit/Schuppen', 'Rötung nach dem Auftragen']);
+
+function strongIn(product) {
+  const out = new Map(); // Gruppe → { ingredient, conc }
+  for (const ing of product?.ingredients || []) {
+    const g = activeGroup(ing.name);
+    if (!g || !STRONG_LABEL[g] || out.has(g)) continue;
+    const conc = (product.concentrations?.[ing.key] ?? ing.conc ?? '').toString().trim();
+    out.set(g, { ingredient: ing.name, conc });
+  }
+  return out;
+}
+
+function exposureByDay(sessions, productsById, days = []) {
+  const m = new Map();
+  for (const d of days) {
+    if (d.rasur !== true) continue;
+    if (!m.has(d.date)) m.set(d.date, []);
+    m.get(d.date).push({ group: 'Rasur', ingredient: null, conc: '', productId: null, product: null, date: d.date, slot: null });
+  }
+  for (const s of sessions) {
+    for (const e of s.products || []) {
+      const p = productsById.get(e.id);
+      if (!p) continue;
+      for (const [group, x] of strongIn(p)) {
+        if (!m.has(s.date)) m.set(s.date, []);
+        m.get(s.date).push({ group, ...x, productId: p.id, product: p.name, date: s.date, slot: s.slot });
+      }
+    }
+  }
+  return m;
+}
+
+// Anwendungen in den 48 Stunden vor einem Morgen: gestern und vorgestern
+function windowFor(date, expo) {
+  return [...(expo.get(addDaysStr(date, -1)) || []), ...(expo.get(addDaysStr(date, -2)) || [])];
+}
+
+function newPerDay(pimples) {
+  const m = new Map();
+  for (const p of pimples) if (!p.deleted && p.firstDate) m.set(p.firstDate, (m.get(p.firstDate) || 0) + 1);
+  return m;
+}
+
+// Tage mit Fotos; der allererste zählt nicht (da werden alle schon vorhandenen Pickel markiert)
+function observedDays(maps) {
+  const d = [...new Set(maps.map((m) => m.date))].sort();
+  return d.slice(1);
+}
+
+function poissonTail(k, lam) {
+  let term = Math.exp(-lam), cdf = 0;
+  for (let i = 0; i < k; i++) { cdf += term; term *= lam / (i + 1); }
+  return Math.max(0, 1 - cdf);
+}
+
+const WHEN_DAY = { 1: 'gestern', 2: 'vorgestern' };
+function whenText(useDate, date, slot) {
+  const day = WHEN_DAY[dayDiff(useDate, date)] || fmtShort(useDate);
+  return slot ? `${day} ${slot === 'morgen' ? 'morgens' : 'abends'}` : day;
+}
+
+function summarizeWindow(win, date, firstUseMap) {
+  const by = new Map();
+  for (const u of win) {
+    if (!by.has(u.group)) by.set(u.group, { group: u.group, label: IRRITANT_LABEL[u.group], ingredient: u.ingredient, products: new Map(), uses: [], start: null });
+    const g = by.get(u.group);
+    if (u.productId) g.products.set(u.productId, u.conc ? `${u.product} (${u.conc}${/%$/.test(u.conc) ? '' : ' %'})` : u.product);
+    g.uses.push(whenText(u.date, date, u.slot));
+    const f = firstUseMap.get(u.productId);
+    if (f && (!g.start || f < g.start)) g.start = f;
+  }
+  return [...by.values()].map((g) => ({
+    group: g.group, label: g.label, ingredient: g.ingredient, products: [...g.products.values()],
+    uses: [...new Set(g.uses)], nUses: g.uses.length, daysSinceStart: g.start ? dayDiff(g.start, date) : null,
+  }));
+}
+
+// Neue Pickel an einem Tag deutlich über dem Üblichen? Mit möglichen Auslösern und Einordnung.
+// Zeigt die Haut Zeichen einer Reizung, wird der Schub der Reizung zugeordnet – nicht der
+// übrigen Pflege (z. B. reichhaltigen Cremes). Solche Tage tragen ev.irritation = true.
+// ctx: { maps, pimples, sessions, productsById, firstUseMap, feelings, days }
+export function flareForDay(date, ctx) {
+  const { maps, pimples, sessions, productsById, firstUseMap, feelings = [], days = [] } = ctx;
+  const obs = observedDays(maps);
+  if (!obs.includes(date)) return null;
+  const perDay = newPerDay(pimples);
+  const n = perDay.get(date) || 0;
+  if (n < 2) return null;
+  const expo = exposureByDay(sessions, productsById, days);
+  const prior = obs.filter((d) => d < date && dayDiff(d, date) <= 28);
+  let base = prior.filter((d) => !windowFor(d, expo).length), mixed = false;
+  if (base.length < 5) { base = prior; mixed = true; }
+  if (base.length < 4) return { ready: false, n, have: base.length, need: 4 };
+  const sum = base.reduce((s, d) => s + (perDay.get(d) || 0), 0);
+  const lam = (sum + 0.5) / (base.length + 1);
+  if (poissonTail(n, lam) >= 0.05) return null;
+
+  const strong = summarizeWindow(windowFor(date, expo), date, firstUseMap);
+  // übrige Pflege vom Vortag (ohne starke Wirkstoffe); neue Produkte gesondert
+  const others = [], newOnes = [];
+  const seen = new Set();
+  for (const ses of sessions.filter((x) => dayDiff(x.date, date) === 1)) {
+    for (const e of ses.products || []) {
+      const pr = productsById.get(e.id);
+      if (!pr || seen.has(pr.id) || strongIn(pr).size) continue;
+      seen.add(pr.id);
+      const first = firstUseMap.get(pr.id);
+      if (first && dayDiff(first, date) <= 5) newOnes.push(pr.name);
+      others.push(first && dayDiff(first, date) <= 5 ? `${pr.name} (neu)` : pr.name);
+    }
+  }
+  const strongProducts = new Set(strong.flatMap((g) => g.products.map((x) => x.replace(/ \([^)]*\)$/, ''))));
+
+  // Zeichen einer gereizten Haut bzw. geschwächten Hautbarriere
+  const signs = [];
+  for (const m of maps.filter((x) => x.date === date || x.date === addDaysStr(date, -1))) {
+    const ir = irritationForMap(maps, m);
+    if (ir.ready && ir.zones.length) {
+      signs.push(`Rötung über deinem Grundton (${ir.zones.map((z) => ZONE_LABELS[z.zone]).join(', ')})`);
+      break;
+    }
+  }
+  const felt = feelings.filter((f) => IRRITATION_ARTS.has(f.art) && dayDiff(f.date, date) >= 0 && dayDiff(f.date, date) <= 2);
+  if (felt.length) signs.push(`Hautgefühl: ${[...new Set(felt.map((f) => f.art))].join(', ')}`);
+  const earlier = pimples.filter((x) => !x.deleted && x.firstDate < date && x.zone);
+  const todays = pimples.filter((x) => !x.deleted && x.firstDate === date && x.zone);
+  if (earlier.length >= 8 && todays.length >= 2) {
+    const share = {};
+    for (const x of earlier) share[x.zone] = (share[x.zone] || 0) + 1 / earlier.length;
+    const rare = todays.filter((x) => (share[x.zone] || 0) < 0.1);
+    if (rare.length / todays.length >= 0.5) {
+      signs.push(`an Stellen, wo du sonst selten Pickel hast (${[...new Set(rare.map((x) => ZONE_LABELS[x.zone]))].join(', ')})`);
+    }
+  }
+  // Reizquellen: starke Wirkstoffe, Rasur, Produkte mit eingetragenem Brennen o. Ä.
+  const irritants = strong.map((g) => g.label);
+  for (const f of felt) {
+    const p = f.productId && productsById.get(f.productId);
+    if (p && !strongProducts.has(p.name)) irritants.push(`${p.name} (${f.art} eingetragen)`);
+  }
+  for (const nm of newOnes) irritants.push(`${nm} (neu)`);
+  const strongUses = strong.filter((g) => g.group !== 'Rasur');
+  const totalUses = strongUses.reduce((s, g) => s + g.nUses, 0);
+  const load = strongUses.length >= 2 ? `${strongUses.length} starke Wirkstoffe innerhalb von 48 Stunden`
+    : totalUses >= 3 ? `${totalUses} Anwendungen innerhalb von 48 Stunden` : null;
+  const recent = strongUses.filter((g) => PURGE_GROUPS.has(g.group) && g.daysSinceStart != null && g.daysSinceStart <= PURGE_DAYS);
+
+  const ev = { ready: true, date, n, expected: Math.round(lam * 10) / 10, baseDays: base.length, mixed, strong, others, irritation: false, assessment: null };
+  if (signs.length) {
+    ev.irritation = true;
+    ev.assessment = { kind: 'reizung', signs, irritants: [...new Set(irritants)], load, sources: ['aadHabits'] };
+  } else if (recent.length) {
+    ev.assessment = { kind: 'anfang', group: recent[0].label, days: recent[0].daysSinceStart, load, sources: ['adapalene', 'purging'] };
+  } else if (strong.length) {
+    ev.assessment = { kind: 'moeglich', load, sources: ['aadHabits'] };
+  }
+  return ev;
+}
+
+function diffCI(a, b, iters = 1000) {
+  let s = 99991 >>> 0;
+  const rnd = () => { s = (s + 0x6d2b79f5) >>> 0; let t = s; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const res = [];
+  for (let k = 0; k < iters; k++) {
+    let sa = 0, sb = 0;
+    for (let i = 0; i < a.length; i++) sa += a[Math.floor(rnd() * a.length)];
+    for (let i = 0; i < b.length; i++) sb += b[Math.floor(rnd() * b.length)];
+    res.push(sa / a.length - sb / b.length);
+  }
+  res.sort((x, y) => x - y);
+  return { diff: mean(a) - mean(b), lo: res[Math.floor(iters * 0.025)], hi: res[Math.floor(iters * 0.975)] };
+}
+
+// Je Wirkstoffgruppe: neue Pickel pro Tag nach der Anwendung gegen Tage ohne starken Wirkstoff
+export function strongReport(ctx) {
+  const { maps, pimples, sessions, productsById } = ctx;
+  const obs = observedDays(maps);
+  const perDay = newPerDay(pimples);
+  const expo = exposureByDay(sessions, productsById, ctx.days || []);
+  const none = [], groups = new Map();
+  for (const d of obs) {
+    const win = windowFor(d, expo);
+    const v = perDay.get(d) || 0;
+    if (!win.length) { none.push(v); continue; }
+    for (const g of new Set(win.map((u) => u.group))) {
+      if (!groups.has(g)) groups.set(g, { days: [], products: new Set() });
+      groups.get(g).days.push({ d, v });
+      for (const u of win) if (u.group === g && u.product) groups.get(g).products.add(u.product);
+    }
+  }
+  const usedGroups = new Set();
+  for (const list of expo.values()) for (const u of list) usedGroups.add(u.group);
+  const span = obs.length ? dayDiff(obs[0], obs.at(-1)) : 0;
+  const rows = [...usedGroups].map((g) => {
+    const x = groups.get(g);
+    const exp = x ? x.days.map((e) => e.v) : [];
+    const row = { group: g, label: IRRITANT_LABEL[g], products: x ? [...x.products] : [], nExp: exp.length, nNone: none.length };
+    if (exp.length < 3 || none.length < 5) return { ...row, status: 'wenig' };
+    const ci = diffCI(exp, none);
+    return {
+      ...row, ...ci, meanExp: mean(exp), meanNone: mean(none),
+      status: exp.length >= 8 && none.length >= 8 && span >= 28 ? 'belastbar' : 'Tendenz',
+      verdict: ci.lo > 0 ? 'mehr' : ci.hi < 0 ? 'weniger' : 'gleich',
+    };
+  });
+  const flares = [];
+  for (const d of obs.filter((x) => dayDiff(x, todayStr()) <= 28)) {
+    const ev = flareForDay(d, ctx);
+    if (ev?.ready) flares.push(ev);
+  }
+  return { rows, flares: flares.reverse(), nObs: obs.length };
 }
 
 // ---------------------------------------------------------------------------
@@ -400,8 +638,10 @@ export async function computeReport() {
     if (rec.length >= 5 && old.length >= 5 && median(rec) - median(old) > 1.5) rosacea = { delta: Math.round((median(rec) - median(old)) * 10) / 10 };
   }
 
+  const strong = strongReport({ maps, pimples, sessions, productsById, firstUseMap, feelings, days });
+
   return {
-    nMaps: maps.length, nMornings: mornings.length, metric, vec, redness,
+    nMaps: maps.length, nMornings: mornings.length, metric, vec, redness, strong,
     pimples: {
       active: live.filter((p) => !p.healedDate).length, total: live.length, lastWeek, before, spanDays,
       heal: heal.length ? { ...meanCI(heal), status: heal.length >= 8 && spanDays >= 28 ? 'belastbar' : 'Tendenz' } : null,

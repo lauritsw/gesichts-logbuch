@@ -11,6 +11,8 @@ export const SOURCES = {
   niacinamide: { title: 'Cleveland Clinic – Niacinamide', url: 'https://health.clevelandclinic.org/niacinamide/' },
   fdaAha: { title: 'FDA – Alpha Hydroxy Acids', url: 'https://www.fda.gov/cosmetics/cosmetic-ingredients/alpha-hydroxy-acids' },
   goossens: { title: 'Goossens 2016 – Cosmetic Contact Allergens (Cosmetics 3:5)', url: 'https://www.mdpi.com/2079-9284/3/1/5' },
+  aadHabits: { title: 'AAD – Hautpflege-Gewohnheiten, die Akne verschlimmern', url: 'https://www.aad.org/public/diseases/acne/skin-care/habits-stop' },
+  purging: { title: 'Healthline – Skin Purging (medizinisch geprüft)', url: 'https://www.healthline.com/health/beauty-skin-care/skin-purging' },
 };
 
 const ALL_ARTS = ['Brennen', 'Stechen/Kribbeln', 'Jucken', 'Spannen', 'Trockenheit/Schuppen', 'Rötung nach dem Auftragen'];

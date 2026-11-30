@@ -6,10 +6,11 @@
 import { UV, TRI, TZONE, ZONE_KEYS } from './facemesh-data.js';
 import { LIN, labLin, odPlane, median } from './color.js';
 
-export const MAP_SIZE = 640;
+export const MAP_SIZE = 1024; // 2.1: schärfere Karte (vorher 640) für die höher aufgelösten Fotos
 export const PIMPLE_TYPES = ['Mitesser offen', 'Mitesser geschlossen', 'Papel', 'Pustel', 'Knoten', 'Zyste', 'Weiß nicht'];
-export const MAP_VERSION = 1;
+export const MAP_VERSION = 2;
 export const GRID = 64;
+const SAMPLE_STEP = Math.max(4, Math.round(MAP_SIZE / 160)); // etwa gleich viele Proben wie bei 640
 export const ZONE_LABELS = {
   stirn: 'Stirn', nase: 'Nase', wange_r: 'Wange rechts', wange_l: 'Wange links', kinn: 'Kinn & Mund', kiefer: 'Kieferlinie',
 };
@@ -97,7 +98,7 @@ export function zoneCenters() {
 }
 
 // ---------- Fotos ----------
-export async function loadPhotoCanvas(blob, maxSide = 1600) {
+export async function loadPhotoCanvas(blob, maxSide = 2048) {
   const url = URL.createObjectURL(blob);
   try {
     const img = new Image();
@@ -114,8 +115,17 @@ export async function loadPhotoCanvas(blob, maxSide = 1600) {
 
 // Gesichtspunkte eines Fotos (normiert, 468 × [x, y, z]) oder null
 export async function detectLandmarks(photoCanvas, landmarker) {
-  const res = landmarker.detect(photoCanvas);
-  const lm = res?.faceLandmarks?.[0];
+  let lm = landmarker.detect(photoCanvas)?.faceLandmarks?.[0];
+  if (!lm) {
+    // zweiter Versuch in anderer Größe – die Gesichtssuche findet nicht jedes Gesicht in jeder Größe
+    const s = 832 / Math.max(photoCanvas.width, photoCanvas.height);
+    if (s < 0.9) {
+      const c = canvas(Math.round(photoCanvas.width * s), Math.round(photoCanvas.height * s));
+      c.getContext('2d').drawImage(photoCanvas, 0, 0, c.width, c.height);
+      lm = landmarker.detect(c)?.faceLandmarks?.[0];
+      c.width = c.height = 0;
+    }
+  }
   if (!lm || lm.length < 468) return null;
   const out = new Array(468 * 3);
   for (let i = 0; i < 468; i++) {
@@ -310,7 +320,7 @@ export function measureMap(imageData, { wantSamples = false } = {}) {
       zp[z][0] += p1; zp[z][1] += p2; zp[z][2]++;
       const gi = Math.floor(y / cell) * G + Math.floor(x / cell);
       ga[gi] += a; gl[gi] += L; gp1[gi] += p1; gp2[gi] += p2; gn[gi]++;
-      if (wantSamples && (x % 4 === 0) && (y % 4 === 0)) samples.push(p1, p2);
+      if (wantSamples && (x % SAMPLE_STEP === 0) && (y % SAMPLE_STEP === 0)) samples.push(p1, p2);
     }
   }
   const minN = cell * cell * 0.3;

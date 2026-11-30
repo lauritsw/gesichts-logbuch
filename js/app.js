@@ -11,11 +11,12 @@ import {
 } from './util.js';
 import { parseIngredients, TAG_LABELS } from './inci.js';
 import {
-  ANGLE_ORDER, ANGLE_LABELS, INPUT_LABELS, DISTANCE_OPTIONS, loadSettings, saveSettings, enabledAngles,
+  ANGLE_ORDER, ANGLE_LABELS, INPUT_LABELS, DISTANCE_OPTIONS, CAMERA_OPTIONS,
+  loadSettings, saveSettings, enabledAngles,
 } from './settings.js';
 import { buildBackup, shareOrDownload, restoreBackup } from './backup.js';
 import { APP_VERSION } from './version.js';
-import { classifyFeeling, firstUse } from './knowledge.js';
+import { classifyFeeling, firstUse, SOURCES } from './knowledge.js';
 import { MAP_VERSION, ZONE_LABELS, PIMPLE_TYPES, GRID } from './facemap.js';
 
 const state = {
@@ -322,8 +323,8 @@ VIEWS.heute = async () => {
 
   // Gesichtskarte
   if (photos.length) {
-    const days = await db.getAll('days');
-    h += await mapCardHtml(date, slot, photos, { days, sessions, productsById: prodById, firstUseMap: firstUse(sessions) });
+    const [days, feelings] = await Promise.all([db.getAll('days'), db.getAll('feelings')]);
+    h += await mapCardHtml(date, slot, photos, { days, sessions, feelings, productsById: prodById, firstUseMap: firstUse(sessions) });
   }
 
   // Pflege
@@ -459,6 +460,10 @@ actions.capture = async () => {
     settings,
     pitchRef,
     hint: SLOT_HINT[slot],
+    onCamera: async (facing) => {
+      state.settings.camera = facing === 'environment' ? 'hinten' : 'vorne';
+      await saveSettings(state.settings);
+    },
     onPhoto: async (angle, blob, meta) => {
       if (blob.type && blob.type !== 'image/jpeg') blob = await toJpeg(blob);
       const { thumb, width, height, brightness } = await makeThumb(blob);
@@ -498,8 +503,10 @@ actions['photo-view'] = async (el) => {
   const m = p.meta || {};
   const facts = [
     `${fmtDayShort(p.date)} ${SLOT_LABEL[p.slot]}, ${fmtTime(p.takenAt)} Uhr`,
-    p.width ? `${p.width}×${p.height}` : null,
+    m.camera ? (m.camera === 'environment' ? 'Rückkamera' : 'Frontkamera') : null,
+    m.photoW ? `Foto ${m.photoW}×${m.photoH}${m.crop ? `, Gesicht ${p.width}×${p.height}` : ''}` : (p.width ? `${p.width}×${p.height}` : null),
     m.method === 'takePhoto' ? 'Kamerafoto' : 'Videobild',
+    m.sharpness != null ? `Schärfe ${Math.round(m.sharpness)}${m.sharpnessRef ? ` (üblich ${Math.round(m.sharpnessRef)})` : ''}${m.retried ? ', einmal wiederholt' : ''}` : null,
     m.manual ? 'manuell ausgelöst' : (m.autoGuided ? 'automatisch ausgelöst' : null),
     m.yaw != null ? `Drehung ${m.yaw}°, Neigung ${Math.round((m.pitch - (m.pitchRef || 0)) * 10) / 10}°, Abstand ${m.faceSize}` : null,
     m.photoBrightness != null ? `Helligkeit ${m.photoBrightness}` : null,
@@ -509,11 +516,27 @@ actions['photo-view'] = async (el) => {
   v.innerHTML = `<div class="vbar"><button class="btn small" data-v="close">Schließen</button>
       <div class="grow" style="text-align:center">${esc(ANGLE_LABELS[p.angle] || p.angle)}</div>
       <button class="btn small" data-v="del">Löschen</button></div>
-    <img src="${url}" alt="">
-    <div class="vfoot">${esc(facts)}${p.warnings?.length ? `<br>Hinweis: ${esc(p.warnings.join(', '))}` : ''}</div>`;
+    <div class="vimg"><img src="${url}" alt=""></div>
+    <div class="vfoot">${esc(facts)}${p.warnings?.length ? `<br>Hinweis: ${esc(p.warnings.join(', '))}` : ''}<br><span class="muted">Foto antippen: vergrößern bzw. zurück</span></div>`;
   document.body.appendChild(v);
   const shut = () => { v.remove(); URL.revokeObjectURL(url); };
   v.addEventListener('click', async (e) => {
+    const im = e.target.closest('.vimg img');
+    if (im) {
+      // 1 Bildpunkt = 1 Bildschirmpunkt; an der angetippten Stelle bleiben
+      const box = v.querySelector('.vimg');
+      const zoom = !box.classList.contains('zoom');
+      const r = im.getBoundingClientRect();
+      const fx = (e.clientX - r.left) / r.width, fy = (e.clientY - r.top) / r.height;
+      box.classList.toggle('zoom', zoom);
+      if (zoom) {
+        // volle Auflösung (1 Bildpunkt = 1 Bildschirmpunkt), mindestens aber 2,5-fach
+        im.style.width = `${Math.max(im.naturalWidth / (window.devicePixelRatio || 1), box.clientWidth * 2.5)}px`;
+        box.scrollLeft = fx * im.offsetWidth - box.clientWidth / 2;
+        box.scrollTop = fy * im.offsetHeight - box.clientHeight / 2;
+      } else im.style.width = '';
+      return;
+    }
     const b = e.target.closest('[data-v]');
     if (!b) return;
     if (b.dataset.v === 'close') shut();
@@ -611,6 +634,39 @@ function zoneIrrText(z) {
   return z.share >= 1 ? `${name} (+${fmtNum(z.pct, 0)} %)` : `${name}, auf ${fmtNum(z.share * 100, 0)} % der Fläche (+${fmtNum(z.pct, 0)} %)`;
 }
 
+// Mehr neue Pickel als üblich – mit starken Wirkstoffen davor und Einordnung
+function srcLinks(keys) {
+  return keys.map((k) => SOURCES[k]).filter(Boolean)
+    .map((x) => `<a href="${x.url}" target="_blank" rel="noopener">${esc(x.title.split(' – ')[0])}</a>`).join(', ');
+}
+function flareAssessText(ev) {
+  const a = ev.assessment;
+  if (!a) return '';
+  const label = ev.strong.map((g) => g.label).join(' und ');
+  let t;
+  if (a.kind === 'reizung') {
+    t = `Hinweise auf gereizte Haut bzw. geschwächte Hautbarriere: ${a.signs.join('; ')}. `
+      + 'Wahrscheinlich kommen die Pickel von der Reizung – nicht von der übrigen Pflege wie Cremes oder Ölen. '
+      + (a.irritants.length ? `Mögliche Reizquellen: ${a.irritants.join(', ')}. ` : 'Eine Reizquelle (z. B. Rasur, Peeling, neues Produkt) ist nicht eingetragen. ')
+      + 'Laut AAD kann jede Reizung der Haut mehr Pickel bringen.';
+  } else if (a.kind === 'anfang') {
+    t = `${a.group} erst seit ${a.days} Tag${a.days === 1 ? '' : 'en'}: In den ersten Wochen kann Akne erst schlechter werden („Purging“) – meist an den üblichen Stellen und nach 4–6 Wochen vorbei. Kommen Rötung, Brennen oder Pickel an neuen Stellen dazu, spricht das eher für gereizte Haut.`;
+  } else {
+    t = `Keine Rötung oder Reizung erfasst. Möglich ist es trotzdem: Laut AAD kann jede Reizung der Haut mehr Pickel bringen. Ob es an ${label} liegt, zeigt die Auswertung, wenn es sich wiederholt.`;
+  }
+  if (a.load) t += ` Dazu: ${a.load}.`;
+  return `${esc(t)} <span class="muted">Quellen: ${srcLinks(a.sources)}</span>`;
+}
+function flareHtml(ev) {
+  let h = `<strong>Mehr neue Pickel als üblich:</strong> ${ev.n} neu markiert, sonst etwa ${fmtNum(ev.expected)} pro Tag${ev.mixed ? ' (Vergleich noch ungenau)' : ''}.`;
+  if (ev.strong.length) {
+    h += `<br><span class="small">In den 48 Stunden davor: ${ev.strong.map((g) => `${esc(g.label)}${g.products.length ? ` aus ${esc(g.products.map((p) => `„${p}“`).join(', '))}` : ''} – ${esc(g.uses.join(', '))}`).join('; ')}</span>`;
+  }
+  if (ev.assessment) h += `<br><span class="small">${flareAssessText(ev)}</span>`;
+  else if (ev.others.length) h += `<br><span class="small">Kurz vorher: ${esc(ev.others.join(', '))}</span>`;
+  return h;
+}
+
 function cellsPath(cells) {
   const w = 100 / GRID;
   return cells.map((c) => `M${((c % GRID) * w).toFixed(3)} ${(Math.floor(c / GRID) * w).toFixed(3)}h${w.toFixed(3)}v${w.toFixed(3)}h-${w.toFixed(3)}Z`).join('');
@@ -658,6 +714,8 @@ async function mapCardHtml(date, slot, photos, ctx) {
     status = `<p class="hint">Rötung im üblichen Bereich.</p>`;
   }
   if (areas.length) status += `<p class="hint">${areas.length === 1 ? 'Eine größere gerötete Fläche' : `${areas.length} größere gerötete Flächen`}: ${areas.map((a) => ZONE_LABELS[a.zone] || 'Gesicht').join(', ')}.</p>`;
+  const flare = an.flareForDay(date, { ...ctx, maps, pimples });
+  if (flare?.ready) status += `<div class="alert">${flareHtml(flare)}</div>`;
   const miss = map.missing ? `<p class="hint small">Auf ${map.missing} Foto${map.missing > 1 ? 's' : ''} wurde kein Gesicht erkannt.</p>` : '';
   return `<section class="card">${head}
     ${mapFigure(blobUrl(map.blob), { active, marks, areas, tapSid: s })}
@@ -937,6 +995,27 @@ VIEWS.auswertung = async () => {
     if (zs.length) h += `<div class="res-row"><div class="res-main"><span>Wo am häufigsten</span></div><div class="reason">${zs.map(([z, n]) => `${esc(ZONE_LABELS[z])} ${n}`).join(' · ')}</div></div>`;
   }
   h += `</section>`;
+
+  // Pickel nach starken Wirkstoffen
+  const S = rep.strong;
+  h += `<section class="card"><div class="card-head"><div class="card-title">Pickel nach Reizung</div><div class="card-sub">starke Wirkstoffe, Rasur</div></div>`;
+  if (!S.rows.length) {
+    h += `<p class="hint">Noch keine Rasur und kein Produkt mit Retinoid, Salicylsäure, Fruchtsäure oder Benzoylperoxid eingetragen. Sobald es das gibt, vergleicht die App die neuen Pickel in den 2 Tagen danach mit Tagen ganz ohne solche Reize.</p>`;
+  } else {
+    h += S.rows.map((r) => {
+      const head = `<div class="res-main"><span>${esc(r.label)}</span>${r.status === 'wenig' ? '<span class="muted">noch zu wenig Daten</span>' : statusBadge(r.status)}</div>`;
+      const prods = r.products.length ? ` · ${esc(r.products.join(', '))}` : '';
+      if (r.status === 'wenig') return `<div class="res-row">${head}<div class="reason">${r.nExp} Fototag${r.nExp === 1 ? '' : 'e'} danach, ${r.nNone} ganz ohne Reiz (nötig: 3 und 5)${prods}</div></div>`;
+      const verdict = r.verdict === 'mehr' ? 'Danach mehr neue Pickel:' : r.verdict === 'weniger' ? 'Danach weniger neue Pickel:' : 'Noch nicht eindeutig:';
+      return `<div class="res-row">${head}<div>${verdict} ${fmtNum(r.meanExp)} statt ${fmtNum(r.meanNone)} neue Pickel pro Tag</div>
+        <div class="reason">Unterschied wahrscheinlich ${r.lo >= 0 ? '+' : ''}${fmtNum(r.lo)} bis ${r.hi >= 0 ? '+' : ''}${fmtNum(r.hi)} pro Tag · ${r.nExp} Tag${r.nExp === 1 ? '' : 'e'} danach, ${r.nNone} ganz ohne Reiz${prods}</div></div>`;
+    }).join('');
+  }
+  if (S.flares.length) {
+    h += `<div class="res-row"><div class="res-main"><span>Tage mit deutlich mehr neuen Pickeln</span><span>${S.flares.length}</span></div><div class="reason">letzte 4 Wochen</div></div>`;
+    h += S.flares.map((ev) => `<div class="res-row"><div class="res-main"><span>${esc(fmtDayShort(ev.date))}</span></div><div class="small">${flareHtml(ev)}</div></div>`).join('');
+  }
+  h += `<p class="hint small" style="margin-top:8px">Zeigt die Haut an solchen Tagen Zeichen von Reizung (Rötung über dem Grundton, Brennen, Spannen, Trockenheit oder Pickel an ungewohnten Stellen), ordnet die App die Pickel der Reizung zu und nicht der übrigen Pflege. Gezählt werden neu markierte Pickel – bis zur automatischen Erkennung nur so genau wie dein Markieren.</p></section>`;
 
   // Pickelmale
   h += `<section class="card"><div class="card-head"><div class="card-title">Pickelmale</div><div class="card-sub">gemessen auf Morgenkarten</div></div>
@@ -1298,6 +1377,9 @@ VIEWS.einstellungen = async () => {
     ${sw('opt', 'showMetrics', s.showMetrics, 'Messwerte bei der Aufnahme zeigen', 'hilft beim Testen und für Rückmeldungen')}
     <div class="field-row"><div class="label">Abstand</div><div class="seg">${Object.entries(DISTANCE_OPTIONS).map(([k, o]) =>
       `<button data-action="set-distance" data-v="${k}" class="${s.distance === k ? 'on' : ''}">${o.label}</button>`).join('')}</div></div>
+    <div class="field-row"><div class="label">Kamera</div><div class="seg">${Object.entries(CAMERA_OPTIONS).map(([k, o]) =>
+      `<button data-action="set-camera" data-v="${k}" class="${s.camera === k ? 'on' : ''}">${o.label}</button>`).join('')}</div></div>
+    <p class="small muted" style="margin:6px 0 0">Hinten: schärfere Fotos mit Autofokus. Du hältst das Handy mit der Rückseite zum Gesicht, die App löst selbst aus – auf den Bildschirm schaust du erst am Ende. Umschalten geht auch bei der Aufnahme oben rechts.</p>
   </section>`;
 
   h += `<section class="card"><div class="card-head"><div class="card-title">Eingaben</div></div>
@@ -1354,6 +1436,7 @@ changes.angle = async (el) => {
 changes.input = async (el) => { state.settings.inputs[el.dataset.key] = el.checked; await saveSettings(state.settings); };
 changes.opt = async (el) => { state.settings[el.dataset.key] = el.checked; await saveSettings(state.settings); };
 actions['set-distance'] = async (el) => { state.settings.distance = el.dataset.v; await saveSettings(state.settings); render(); };
+actions['set-camera'] = async (el) => { state.settings.camera = el.dataset.v; await saveSettings(state.settings); render(); };
 actions['set-reminder'] = async (el) => { state.settings.backupReminderDays = Number(el.dataset.v); await saveSettings(state.settings); render(); };
 actions.persist = async () => {
   try { state.persisted = await navigator.storage.persist(); } catch {}
