@@ -1,0 +1,496 @@
+// Geführte Fotoserie: Die Kamera läuft live, MediaPipe Face Landmarker misst
+// Kopfhaltung, Abstand und Licht. Sobald alles passt und das Bild ruhig ist,
+// löst die App selbst ein echtes Foto aus (ImageCapture.takePhoto, ab iOS 18.4).
+
+import { FaceLandmarker, FilesetResolver } from '../vendor/mediapipe/vision_bundle.js';
+import { DISTANCE_OPTIONS } from './settings.js';
+
+const MODEL_LOCAL = new URL('../models/face_landmarker.task', import.meta.url).href;
+const MODEL_REMOTE = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+const MODEL_CACHE = 'gl-model-v1';
+const MODEL_CACHE_KEY = new URL('../models/__cache/face_landmarker.task', import.meta.url).href;
+const WASM_BASE = new URL('../vendor/mediapipe/wasm', import.meta.url).href;
+
+const HOLD_MS = 650;        // so lange muss alles passen, bevor ausgelöst wird
+const SIZE_TOL = 0.07;      // erlaubte Abweichung der Gesichtsgröße
+const SIDE_YAW = 25;        // Drehung für Seitenfotos in Grad
+const VERT_PITCH = 18;      // Neigung für Fotos von unten/oben in Grad
+
+export const ANGLE_DEF = {
+  vorne: { title: 'Vorne', text: 'Gerade in die Kamera schauen', arrow: '' },
+  links: { title: 'Linke Gesichtsseite', text: 'Kopf leicht nach rechts drehen', arrow: '→' },
+  rechts: { title: 'Rechte Gesichtsseite', text: 'Kopf leicht nach links drehen', arrow: '←' },
+  unten: { title: 'Von unten', text: 'Kinn leicht anheben', arrow: '↑' },
+  oben: { title: 'Von oben', text: 'Kinn leicht senken', arrow: '↓' },
+};
+
+export const modelInfo = { source: null, delegate: null, error: null };
+
+// ---------- Modell laden ----------
+async function loadModelBytes(onStatus) {
+  let cache = null;
+  try { cache = await caches.open(MODEL_CACHE); } catch {}
+  if (cache) {
+    const hit = await cache.match(MODEL_CACHE_KEY);
+    if (hit) {
+      const src = hit.headers.get('X-Model-Source');
+      modelInfo.source = src ? `${src} (gespeichert)` : 'gespeichert';
+      return new Uint8Array(await hit.arrayBuffer());
+    }
+  }
+  let res = null, source = 'GitHub Pages';
+  try {
+    res = await fetch(MODEL_LOCAL, { cache: 'no-cache' });
+    const type = res.headers.get('content-type') || '';
+    if (!res.ok || type.includes('text/html')) res = null;
+  } catch { res = null; }
+  if (!res) {
+    source = 'Google (einmalig)';
+    onStatus?.('Gesichtsmodell wird einmalig geladen (ca. 3,6 MB) …');
+    try {
+      res = await fetch(MODEL_REMOTE, { mode: 'cors' });
+    } catch {
+      throw new Error('Gesichtsmodell nicht erreichbar – Internetverbindung prüfen');
+    }
+    if (!res.ok) throw new Error(`Gesichtsmodell nicht ladbar (${res.status})`);
+  }
+  const ab = await res.arrayBuffer();
+  if (cache) {
+    try {
+      await cache.put(MODEL_CACHE_KEY, new Response(ab.slice(0), {
+        headers: { 'Content-Type': 'application/octet-stream', 'X-Model-Source': source },
+      }));
+    } catch {}
+  }
+  modelInfo.source = source;
+  return new Uint8Array(ab);
+}
+
+let landmarkerPromise = null;
+export function loadLandmarker(onStatus) {
+  if (!landmarkerPromise) {
+    landmarkerPromise = (async () => {
+      const bytes = await loadModelBytes(onStatus);
+      onStatus?.('Gesichtserkennung startet …');
+      const fileset = await FilesetResolver.forVisionTasks(WASM_BASE);
+      const opts = (delegate, buf) => ({
+        baseOptions: { modelAssetBuffer: buf, delegate },
+        runningMode: 'VIDEO',
+        numFaces: 1,
+        outputFaceBlendshapes: false,
+        outputFacialTransformationMatrixes: false,
+      });
+      try {
+        const lm = await FaceLandmarker.createFromOptions(fileset, opts('GPU', bytes.slice()));
+        modelInfo.delegate = 'GPU';
+        return lm;
+      } catch (e) {
+        console.warn('GPU nicht nutzbar, nehme CPU', e);
+        const lm = await FaceLandmarker.createFromOptions(fileset, opts('CPU', bytes.slice()));
+        modelInfo.delegate = 'CPU';
+        return lm;
+      }
+    })().catch((e) => {
+      landmarkerPromise = null;
+      modelInfo.error = e.message || String(e);
+      throw e;
+    });
+  }
+  return landmarkerPromise;
+}
+
+// ---------- Kopfhaltung aus den Gesichtspunkten ----------
+// Gesichtsnormale aus Querachse (Wange 234 → Wange 454) und Längsachse
+// (Stirn 10 → Kinn 152). z hat laut MediaPipe ungefähr den Maßstab von x.
+// yaw > 0: Nase zeigt im (ungespiegelten) Kamerabild nach rechts,
+// pitch > 0: Kinn angehoben.
+function sub(a, b) { return { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }; }
+function cross(a, b) { return { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }; }
+function len(a) { return Math.hypot(a.x, a.y, a.z); }
+const DEG = 180 / Math.PI;
+
+export function computePose(lm, W, H) {
+  const P = (i) => ({ x: lm[i].x * W, y: lm[i].y * H, z: lm[i].z * W });
+  const L = P(234), R = P(454), T = P(10), B = P(152);
+  const xa = sub(R, L), ya = sub(B, T);
+  let n = cross(xa, ya);
+  const nl = len(n) || 1;
+  n = { x: n.x / nl, y: n.y / nl, z: n.z / nl };
+  if (n.z > 0) n = { x: -n.x, y: -n.y, z: -n.z }; // zur Kamera zeigend (kleineres z = näher)
+  const yaw = Math.atan2(n.x, -n.z) * DEG;
+  const pitch = Math.asin(Math.max(-1, Math.min(1, -n.y))) * DEG;
+  const e1 = P(33), e2 = P(263);
+  let roll = Math.atan2(e2.y - e1.y, e2.x - e1.x) * DEG;
+  if (roll > 90) roll -= 180;
+  if (roll < -90) roll += 180;
+  const size = len(xa) / Math.min(W, H);
+  const cx = (L.x + R.x + T.x + B.x) / 4 / W;
+  const cy = (L.y + R.y + T.y + B.y) / 4 / H;
+  return { yaw, pitch, roll, size, cx, cy };
+}
+
+function matchAngle(angle, pose, ref) {
+  const pr = pose.pitch - ref.pitch;
+  switch (angle) {
+    case 'vorne': return Math.abs(pose.yaw) <= 7 && Math.abs(pr) <= ref.frontTol;
+    case 'links': return Math.abs(pose.yaw + SIDE_YAW) <= 9 && Math.abs(pr) <= 14;
+    case 'rechts': return Math.abs(pose.yaw - SIDE_YAW) <= 9 && Math.abs(pr) <= 14;
+    case 'unten': return Math.abs(pr - VERT_PITCH) <= 7 && Math.abs(pose.yaw) <= 10;
+    case 'oben': return Math.abs(pr + VERT_PITCH) <= 7 && Math.abs(pose.yaw) <= 10;
+    default: return false;
+  }
+}
+
+// Korrekturhinweis für den aktuellen Winkel. Rechts/links aus Sicht der Person.
+function guideAngle(angle, pose, ref) {
+  const pr = pose.pitch - ref.pitch;
+  const turnRight = { text: 'Kopf etwas nach rechts drehen', arrow: '→' };
+  const turnLeft = { text: 'Kopf etwas nach links drehen', arrow: '←' };
+  const chinDown = { text: 'Kinn etwas senken', arrow: '↓' };
+  const chinUp = { text: 'Kinn etwas anheben', arrow: '↑' };
+  switch (angle) {
+    case 'vorne':
+      if (pose.yaw > 7) return turnRight;
+      if (pose.yaw < -7) return turnLeft;
+      return pr > 0 ? chinDown : chinUp;
+    case 'links':
+      if (pose.yaw > -SIDE_YAW + 9) return { text: 'Kopf weiter nach rechts drehen', arrow: '→' };
+      if (pose.yaw < -SIDE_YAW - 9) return { text: 'Etwas weniger drehen', arrow: '←' };
+      return pr > 0 ? chinDown : chinUp;
+    case 'rechts':
+      if (pose.yaw < SIDE_YAW - 9) return { text: 'Kopf weiter nach links drehen', arrow: '←' };
+      if (pose.yaw > SIDE_YAW + 9) return { text: 'Etwas weniger drehen', arrow: '→' };
+      return pr > 0 ? chinDown : chinUp;
+    case 'unten':
+      if (Math.abs(pose.yaw) > 10) return pose.yaw > 0 ? turnRight : turnLeft;
+      if (pr < VERT_PITCH - 7) return { text: 'Kinn weiter anheben', arrow: '↑' };
+      return { text: 'Kinn etwas weniger anheben', arrow: '↓' };
+    case 'oben':
+      if (Math.abs(pose.yaw) > 10) return pose.yaw > 0 ? turnRight : turnLeft;
+      if (pr > -VERT_PITCH + 7) return { text: 'Kinn weiter senken', arrow: '↓' };
+      return { text: 'Kinn etwas weniger senken', arrow: '↑' };
+    default:
+      return { text: '', arrow: '' };
+  }
+}
+
+// ---------- Oberfläche ----------
+// opts: { angles, settings, pitchRef, hint, onPhoto(angle, blob, meta) → Promise<thumbUrl> }
+export function openCapture(opts) {
+  return new Promise((resolve) => runCapture(opts, resolve));
+}
+
+async function runCapture(opts, resolve) {
+  const { settings, pitchRef, hint } = opts;
+  const all = [...opts.angles];
+  const queue = [...opts.angles];
+  const doneList = [];
+  const targetSize = (DISTANCE_OPTIONS[settings.distance] || DISTANCE_OPTIONS.mittel).size;
+
+  const root = document.createElement('div');
+  root.className = 'cam';
+  root.innerHTML = `
+    <video class="mirror" playsinline muted autoplay></video>
+    <div class="oval"></div>
+    <div class="flash"></div>
+    <div class="top">
+      <button class="close" data-c="close" aria-label="Schließen">✕</button>
+      <div class="steps"></div>
+      <div style="width:44px"></div>
+    </div>
+    <div class="metrics" hidden></div>
+    <div class="msg"><div class="arrow"></div><div class="title"></div><div class="text"></div></div>
+    <div class="bottom">
+      <button class="side" data-c="skip">Überspringen</button>
+      <button class="shutter" data-c="shoot" aria-label="Foto aufnehmen"></button>
+      <span></span>
+    </div>`;
+  document.body.appendChild(root);
+  document.body.classList.add('no-scroll');
+
+  const $ = (s) => root.querySelector(s);
+  const video = $('video'), oval = $('.oval'), shutter = $('.shutter'), metricsEl = $('.metrics');
+  const elTitle = $('.msg .title'), elText = $('.msg .text'), elArrow = $('.msg .arrow');
+  if (settings.showMetrics) metricsEl.hidden = false;
+
+  let stream = null, track = null, landmarker = null;
+  let running = true, busy = false, raf = 0, lastRun = 0, okSince = 0;
+  let history = [], lastPose = null, lastPoseAt = 0, sessionFrontPitch = null, finished = false;
+
+  const small = document.createElement('canvas');
+  const sctx = small.getContext('2d', { willReadFrequently: true });
+
+  function current() { return queue[0]; }
+
+  function renderSteps() {
+    $('.steps').innerHTML = all.map((a) => {
+      const cls = doneList.some((d) => d.angle === a) ? 'done' : a === current() ? 'cur' : '';
+      return `<span class="step ${cls}">${ANGLE_DEF[a].title.replace(' Gesichtsseite', '')}</span>`;
+    }).join('');
+  }
+
+  function setMsg(text, arrow = '') {
+    const a = current();
+    elTitle.textContent = a ? ANGLE_DEF[a].title : '';
+    elText.textContent = text;
+    elText.style.visibility = text ? 'visible' : 'hidden';
+    elArrow.textContent = arrow;
+  }
+
+  function setRing(p) { shutter.style.setProperty('--p', String(Math.round(p))); }
+
+  function refs() {
+    const p = sessionFrontPitch ?? pitchRef ?? 0;
+    const calibrated = sessionFrontPitch != null || pitchRef != null;
+    return { pitch: p, frontTol: calibrated ? 9 : 15 };
+  }
+
+  function close(result = 'closed') {
+    if (!running) return;
+    running = false;
+    cancelAnimationFrame(raf);
+    document.removeEventListener('visibilitychange', onVis);
+    stream?.getTracks().forEach((t) => t.stop());
+    root.remove();
+    document.body.classList.remove('no-scroll');
+    resolve({ result, captured: doneList.map((d) => d.angle) });
+  }
+
+  function onVis() { if (document.hidden) close('hidden'); }
+  document.addEventListener('visibilitychange', onVis);
+
+  root.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-c]');
+    if (!b) return;
+    const c = b.dataset.c;
+    if (c === 'close' || c === 'finish') close(finished ? 'done' : 'closed');
+    else if (c === 'skip') skip();
+    else if (c === 'shoot') {
+      const pose = performance.now() - lastPoseAt < 600 ? lastPose : null;
+      shoot(current(), pose, true);
+    }
+  });
+
+  renderSteps();
+  setMsg(hint || '');
+
+  // Kamera starten
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 1920 }, height: { ideal: 1080 } },
+      audio: false,
+    });
+  } catch (e) {
+    setMsg('Kein Kamerazugriff. In den iPhone-Einstellungen Kamera für diese App erlauben.');
+    shutter.disabled = true;
+    return;
+  }
+  if (!running) { stream.getTracks().forEach((t) => t.stop()); return; }
+  track = stream.getVideoTracks()[0];
+  video.srcObject = stream;
+  try { await video.play(); } catch {}
+
+  // Gesichtserkennung laden
+  setMsg('Gesichtserkennung wird geladen …');
+  try {
+    landmarker = await loadLandmarker((s) => setMsg(s));
+    if (!running) return;
+    setMsg(ANGLE_DEF[current()]?.text || '', ANGLE_DEF[current()]?.arrow || '');
+  } catch (e) {
+    console.warn(e);
+    landmarker = null;
+    setMsg('Automatische Führung nicht verfügbar – bitte selbst auslösen.');
+    metricsEl.textContent = `Fehler: ${modelInfo.error || e.message}`;
+  }
+
+  // ---------- Bildmessung ----------
+  function measureImage(lm, W, H) {
+    const sw = 180, sh = Math.max(1, Math.round(180 * H / W));
+    if (small.width !== sw || small.height !== sh) { small.width = sw; small.height = sh; }
+    sctx.drawImage(video, 0, 0, sw, sh);
+    let minx = 1, maxx = 0, miny = 1, maxy = 0;
+    for (const i of [10, 152, 234, 454, 1, 33, 263, 61, 291]) {
+      minx = Math.min(minx, lm[i].x); maxx = Math.max(maxx, lm[i].x);
+      miny = Math.min(miny, lm[i].y); maxy = Math.max(maxy, lm[i].y);
+    }
+    const padX = (maxx - minx) * 0.18, padY = (maxy - miny) * 0.12;
+    const x0 = Math.max(0, Math.floor((minx + padX) * sw)), x1 = Math.min(sw, Math.ceil((maxx - padX) * sw));
+    const y0 = Math.max(0, Math.floor((miny + padY) * sh)), y1 = Math.min(sh, Math.ceil((maxy - padY) * sh));
+    const w = x1 - x0, h = y1 - y0;
+    if (w < 5 || h < 5) return { brightness: 0, sharpness: 0 };
+    const d = sctx.getImageData(x0, y0, w, h).data;
+    const Y = new Float32Array(w * h);
+    let sum = 0;
+    for (let i = 0, j = 0; i < d.length; i += 4, j++) { Y[j] = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]; sum += Y[j]; }
+    let ls = 0, ls2 = 0, n = 0;
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const k = y * w + x;
+        const v = 4 * Y[k] - Y[k - 1] - Y[k + 1] - Y[k - w] - Y[k + w];
+        ls += v; ls2 += v * v; n++;
+      }
+    }
+    const mean = n ? ls / n : 0;
+    return { brightness: sum / (w * h), sharpness: n ? ls2 / n - mean * mean : 0 };
+  }
+
+  function isStable(now) {
+    history = history.filter((h) => now - h.t < 520);
+    if (history.length < 4 || now - history[0].t < 330) return false;
+    const last = history[history.length - 1];
+    return history.every((h) => Math.hypot(h.x - last.x, h.y - last.y) < 0.012);
+  }
+
+  function showMetrics(pose, img, stable) {
+    if (!settings.showMetrics) return;
+    const r = refs();
+    const f = (v, d = 0) => (v >= 0 ? '+' : '') + v.toFixed(d);
+    metricsEl.textContent =
+      `Abstand  ${pose.size.toFixed(2)} (Ziel ${targetSize.toFixed(2)})\n` +
+      `Drehung  ${f(pose.yaw)}°   Neigung ${f(pose.pitch - r.pitch)}°\n` +
+      `Kippen   ${f(pose.roll)}°   Licht ${img.brightness.toFixed(0)}\n` +
+      `Schärfe  ${img.sharpness.toFixed(0)}   ${stable ? 'ruhig' : 'bewegt'}\n` +
+      `Modell   ${modelInfo.delegate || '–'}  ${video.videoWidth}×${video.videoHeight}`;
+  }
+
+  // ---------- Schleife ----------
+  function loop() {
+    if (!running) return;
+    raf = requestAnimationFrame(loop);
+    if (!landmarker || busy || finished || video.readyState < 2 || !current()) return;
+    const now = performance.now();
+    if (now - lastRun < 70) return;
+    lastRun = now;
+    let res;
+    try { res = landmarker.detectForVideo(video, Math.round(now)); } catch (e) { console.warn(e); return; }
+    evaluate(res, now);
+  }
+
+  function evaluate(res, now) {
+    const W = video.videoWidth, H = video.videoHeight;
+    const lm = res?.faceLandmarks?.[0];
+    if (!lm || !W || !H) {
+      okSince = 0; history = []; lastPose = null;
+      oval.classList.remove('ok'); setRing(0);
+      setMsg('Gesicht in den Rahmen halten');
+      return;
+    }
+    const pose = computePose(lm, W, H);
+    const img = measureImage(lm, W, H);
+    history.push({ t: now, x: lm[1].x, y: lm[1].y });
+    const stable = isStable(now);
+    const ref = refs();
+    lastPose = { ...pose, brightness: img.brightness, sharpness: img.sharpness, pitchRef: ref.pitch, videoW: W, videoH: H };
+    lastPoseAt = now;
+    showMetrics(pose, img, stable);
+
+    let problem = null, arrow = '', matched = null;
+    if (window.innerWidth > window.innerHeight * 1.05) problem = 'Handy hochkant halten';
+    else if (pose.size < targetSize - SIZE_TOL) problem = 'Etwas näher heran';
+    else if (pose.size > targetSize + SIZE_TOL) problem = 'Etwas weiter weg';
+    else if (Math.abs(pose.cx - 0.5) > 0.13 || Math.abs(pose.cy - 0.47) > 0.15) problem = 'Gesicht in die Mitte';
+    else if (Math.abs(pose.roll) > 7) problem = 'Kopf gerade halten, nicht zur Seite neigen';
+    else if (img.brightness < 70) problem = 'Zu dunkel – mehr Licht';
+    else if (img.brightness > 225) problem = 'Zu hell – weniger direktes Licht';
+    if (!problem) {
+      matched = matchAngle(current(), pose, ref) ? current() : (queue.find((a) => matchAngle(a, pose, ref)) || null);
+      if (!matched) { const g = guideAngle(current(), pose, ref); problem = g.text; arrow = g.arrow; }
+    }
+    if (!problem && !stable) problem = 'Stillhalten …';
+
+    if (problem) {
+      okSince = 0; oval.classList.remove('ok'); setRing(0);
+      setMsg(problem, arrow);
+      return;
+    }
+    if (!okSince) okSince = now;
+    const p = Math.min(1, (now - okSince) / HOLD_MS);
+    oval.classList.add('ok');
+    setRing(p * 100);
+    if (!settings.autoShutter) { setRing(100); setMsg('Passt – jetzt auslösen'); return; }
+    setMsg('Stillhalten …');
+    if (p >= 1) shoot(matched, lastPose, false);
+  }
+
+  async function grabFrame() {
+    const c = document.createElement('canvas');
+    c.width = video.videoWidth; c.height = video.videoHeight;
+    c.getContext('2d').drawImage(video, 0, 0);
+    return new Promise((r) => c.toBlob(r, 'image/jpeg', 0.95));
+  }
+
+  async function shoot(angle, pose, manual) {
+    if (busy || !angle || finished) return;
+    busy = true;
+    okSince = 0;
+    setRing(0);
+    const flash = $('.flash');
+    flash.classList.add('on');
+    setTimeout(() => flash.classList.remove('on'), 60);
+    let blob = null, method = 'frame';
+    if (typeof ImageCapture !== 'undefined' && track) {
+      try { blob = await new ImageCapture(track).takePhoto(); method = 'takePhoto'; } catch (e) { console.warn('takePhoto', e); }
+    }
+    if (!blob) blob = await grabFrame();
+    if (video.paused) video.play().catch(() => {});
+    if (!running) return;
+    const meta = {
+      method, manual, autoGuided: !!landmarker, targetSize,
+      ...(pose ? {
+        yaw: round1(pose.yaw), pitch: round1(pose.pitch), pitchRef: round1(pose.pitchRef), roll: round1(pose.roll),
+        faceSize: round3(pose.size), centerX: round3(pose.cx), centerY: round3(pose.cy),
+        brightnessVideo: Math.round(pose.brightness), sharpness: Math.round(pose.sharpness),
+        videoW: pose.videoW, videoH: pose.videoH,
+      } : {}),
+    };
+    if (angle === 'vorne' && pose && !manual) sessionFrontPitch = pose.pitch;
+    try {
+      const url = await opts.onPhoto(angle, blob, meta);
+      doneList.push({ angle, url });
+      queue.splice(queue.indexOf(angle), 1);
+    } catch (e) {
+      console.error(e);
+      setMsg('Speichern fehlgeschlagen: ' + (e.message || e));
+      busy = false;
+      return;
+    }
+    history = [];
+    renderSteps();
+    if (!queue.length) finish();
+    else setMsg(ANGLE_DEF[current()].text, ANGLE_DEF[current()].arrow);
+    // kurze Pause, damit nicht sofort das nächste Foto auslöst
+    setTimeout(() => { busy = false; }, 450);
+  }
+
+  function skip() {
+    if (busy || finished) return;
+    queue.shift();
+    okSince = 0; history = [];
+    renderSteps();
+    if (!queue.length) finish();
+    else setMsg(ANGLE_DEF[current()].text, ANGLE_DEF[current()].arrow);
+  }
+
+  function finish() {
+    finished = true;
+    cancelAnimationFrame(raf);
+    stream?.getTracks().forEach((t) => t.stop());
+    $('.bottom').remove();
+    $('.msg').remove();
+    oval.remove();
+    const panel = document.createElement('div');
+    panel.className = 'done-panel';
+    panel.innerHTML = doneList.length
+      ? `<div style="font-size:22px;font-weight:700">Fertig</div>
+         <div class="thumbs">${doneList.map((d) => `<div class="thumb"><img src="${d.url}" alt=""><span class="tlabel">${ANGLE_DEF[d.angle].title.replace(' Gesichtsseite', '')}</span></div>`).join('')}</div>
+         <button class="btn primary block" data-c="finish">Schließen</button>`
+      : `<div style="font-size:20px;font-weight:700;margin-bottom:12px">Keine Fotos aufgenommen</div>
+         <button class="btn primary block" data-c="finish">Schließen</button>`;
+    root.appendChild(panel);
+  }
+
+  raf = requestAnimationFrame(loop);
+}
+
+function round1(v) { return v == null ? null : Math.round(v * 10) / 10; }
+function round3(v) { return v == null ? null : Math.round(v * 1000) / 1000; }

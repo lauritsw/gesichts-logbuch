@@ -1,0 +1,6 @@
+Hier gehört die Datei face_landmarker.task hinein (ca. 3,6 MB).
+
+Download:
+https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
+
+Fehlt sie, lädt die App sie beim ersten Foto einmalig selbst von Google.

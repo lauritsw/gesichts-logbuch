@@ -1,0 +1,56 @@
+import { kvGet, kvSet } from './db.js';
+
+export const ANGLE_ORDER = ['vorne', 'links', 'rechts', 'unten', 'oben'];
+
+export const ANGLE_LABELS = {
+  vorne: 'Vorne',
+  links: 'Leicht links',
+  rechts: 'Leicht rechts',
+  unten: 'Von unten',
+  oben: 'Von oben',
+};
+
+export const INPUT_LABELS = {
+  pflege: 'Pflege',
+  gefuehl: 'Hautgefühl',
+  zucker: 'Zucker',
+  sport: 'Sport',
+  rasur: 'Rasur',
+};
+
+export const DISTANCE_OPTIONS = {
+  nah: { label: 'Nah', size: 0.55 },
+  mittel: { label: 'Mittel', size: 0.45 },
+  weit: { label: 'Weit', size: 0.37 },
+};
+
+export const DEFAULT_SETTINGS = {
+  angles: { vorne: true, links: true, rechts: true, unten: false, oben: false },
+  inputs: { pflege: true, gefuehl: true, zucker: true, sport: true, rasur: true },
+  autoShutter: true,
+  showMetrics: true,
+  distance: 'mittel',
+  backupReminderDays: 7,
+  slotSwitchHour: 14,
+};
+
+function merge(base, over) {
+  const out = { ...base };
+  for (const k of Object.keys(over || {})) {
+    if (base[k] && typeof base[k] === 'object' && !Array.isArray(base[k])) out[k] = merge(base[k], over[k]);
+    else out[k] = over[k];
+  }
+  return out;
+}
+
+export async function loadSettings() {
+  return merge(DEFAULT_SETTINGS, await kvGet('settings', {}));
+}
+
+export async function saveSettings(s) {
+  await kvSet('settings', s);
+}
+
+export function enabledAngles(s) {
+  return ANGLE_ORDER.filter((a) => s.angles[a]);
+}

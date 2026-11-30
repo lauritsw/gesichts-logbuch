@@ -1,0 +1,28 @@
+# Gesichts-Logbuch – Version 1
+
+Web-App fürs iPhone: Gesichtsfotos morgens und abends, Pflege, Hautgefühl, Zucker, Sport, Rasur und Produkte mit Inhaltsstoffen. Alles bleibt auf dem iPhone. Version 1 sammelt Daten, die automatische Erkennung kommt in Version 2 und 3.
+
+## Ordner
+
+| Pfad | Inhalt |
+|---|---|
+| `index.html`, `css/`, `js/` | die App |
+| `sw.js` | Service Worker (Offline, Update-Hinweis) |
+| `manifest.webmanifest`, `icons/` | App-Modus, Name, Icon |
+| `vendor/mediapipe/` | Gesichtspunkte (Apache-2.0), Nutzungsstatistik deaktiviert |
+| `vendor/zbar/` | Barcode-Scanner (LGPL-2.1) |
+| `models/` | hierhin gehört `face_landmarker.task` (siehe unten) |
+
+## Gesichtsmodell
+
+`models/face_landmarker.task` von
+https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
+herunterladen und in den Ordner `models` legen, bevor alles zu GitHub hochgeladen wird. Fehlt die Datei, lädt die App sie beim ersten Foto einmalig direkt von Google und speichert sie dann auf dem iPhone.
+
+## Updates einspielen
+
+1. Geänderte Dateien zu GitHub hochladen.
+2. `VERSION` in `sw.js` und `APP_VERSION` in `js/version.js` gleich erhöhen. Sonst merkt das iPhone das Update nicht.
+3. Ändert sich der Aufbau der gespeicherten Daten: `DB_VERSION` in `js/db.js` erhöhen und dort eine Migration ergänzen. Migrationen bauen Daten um, sie löschen nichts.
+
+Repository-Name und GitHub-Name nie ändern, sonst ändert sich die Adresse und die App startet mit leerem Speicher.

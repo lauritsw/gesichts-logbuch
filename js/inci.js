@@ -1,0 +1,236 @@
+// Inhaltsstofflisten aufbereiten: in einzelne Stoffe trennen, Schreibweise
+// vereinheitlichen (INCI-Namen) und bekannte Wirkstoffe sowie häufige
+// Auslöser von Kontaktallergien (Duftstoffe, bestimmte Konservierer) markieren.
+
+export const TAG_LABELS = {
+  wirkstoff: 'Wirkstoff',
+  duftstoff: 'Duftstoff',
+  konservierer: 'Konservierer',
+};
+
+// Vergleichsschlüssel: klein, ohne Akzente/Umlaute-Varianten, nur Buchstaben und Ziffern
+export function keyOf(s) {
+  return String(s)
+    .toLowerCase()
+    .replace(/ä/g, 'a').replace(/ö/g, 'o').replace(/ü/g, 'u').replace(/ß/g, 'ss')
+    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+// Kanonischer Name → Synonyme (deutsch, englisch, Handelsnamen)
+const CANON = {
+  'Aqua': ['water', 'eau', 'wasser', 'aquawater', 'wateraqua', 'aquaeau', 'aquawatereau', 'purifiedwater'],
+  'Parfum': ['fragrance', 'perfume', 'duftstoff', 'duftstoffe', 'parfumfragrance', 'fragranceparfum', 'parfüm'],
+  'Azelaic Acid': ['azelainsaure', 'azelainsaeure'],
+  'Niacinamide': ['niacinamid', 'nicotinamide', 'nicotinamid', 'vitaminb3'],
+  'Salicylic Acid': ['salicylsaure', 'salicylsaeure', 'salizylsaure'],
+  'Benzoyl Peroxide': ['benzoylperoxid'],
+  'Adapalene': ['adapalen'],
+  'Retinol': [],
+  'Retinal': ['retinaldehyde', 'retinaldehyd'],
+  'Retinyl Palmitate': ['retinylpalmitat'],
+  'Hydroxypinacolone Retinoate': [],
+  'Tretinoin': [],
+  'Glycolic Acid': ['glykolsaure', 'glycolsaure', 'glykolsaeure'],
+  'Lactic Acid': ['milchsaure', 'milchsaeure'],
+  'Mandelic Acid': ['mandelsaure', 'mandelsaeure'],
+  'Gluconolactone': ['gluconolacton'],
+  'Lactobionic Acid': ['lactobionsaure'],
+  'Ascorbic Acid': ['ascorbinsaure', 'ascorbinsaeure', 'vitaminc'],
+  'Sodium Ascorbyl Phosphate': [],
+  'Magnesium Ascorbyl Phosphate': [],
+  'Ascorbyl Glucoside': [],
+  '3-O-Ethyl Ascorbic Acid': ['ethylascorbicacid', '3oethylascorbicacid'],
+  'Ascorbyl Tetraisopalmitate': ['tetrahexyldecylascorbate'],
+  'Tranexamic Acid': ['tranexamsaure', 'tranexamsaeure'],
+  'Alpha-Arbutin': [],
+  'Arbutin': [],
+  'Kojic Acid': ['kojisaure'],
+  'Zinc PCA': [],
+  'Sulfur': ['schwefel'],
+  'Bakuchiol': [],
+  'Panthenol': ['dexpanthenol', 'provitaminb5'],
+  'Allantoin': [],
+  'Centella Asiatica Extract': ['centellaasiaticaleafextract', 'centellaasiatica'],
+  'Madecassoside': [],
+  'Asiaticoside': [],
+  'Sodium Hyaluronate': ['natriumhyaluronat'],
+  'Hyaluronic Acid': ['hyaluronsaure', 'hyaluronsaeure'],
+  'Urea': ['harnstoff'],
+  'Melaleuca Alternifolia Leaf Oil': ['teatreeoil', 'teebaumol', 'melaleucaalternifoliateatreeleafoil'],
+  'Zinc Oxide': ['zinkoxid'],
+  'Titanium Dioxide': ['titandioxid'],
+  'Limonene': ['dlimonene'],
+};
+
+// Wirkstoffe mit Gruppe (für spätere Auswertungen)
+const ACTIVES = {
+  'Azelaic Acid': 'Azelainsäure',
+  'Niacinamide': 'Niacinamid',
+  'Salicylic Acid': 'Säure (BHA)',
+  'Benzoyl Peroxide': 'Benzoylperoxid',
+  'Adapalene': 'Retinoid',
+  'Retinol': 'Retinoid',
+  'Retinal': 'Retinoid',
+  'Retinyl Palmitate': 'Retinoid',
+  'Hydroxypinacolone Retinoate': 'Retinoid',
+  'Tretinoin': 'Retinoid',
+  'Glycolic Acid': 'Fruchtsäure (AHA)',
+  'Lactic Acid': 'Fruchtsäure (AHA)',
+  'Mandelic Acid': 'Fruchtsäure (AHA)',
+  'Gluconolactone': 'PHA',
+  'Lactobionic Acid': 'PHA',
+  'Ascorbic Acid': 'Vitamin C',
+  'Sodium Ascorbyl Phosphate': 'Vitamin C',
+  'Magnesium Ascorbyl Phosphate': 'Vitamin C',
+  'Ascorbyl Glucoside': 'Vitamin C',
+  '3-O-Ethyl Ascorbic Acid': 'Vitamin C',
+  'Ascorbyl Tetraisopalmitate': 'Vitamin C',
+  'Tranexamic Acid': 'Tranexamsäure',
+  'Alpha-Arbutin': 'Aufheller',
+  'Arbutin': 'Aufheller',
+  'Kojic Acid': 'Aufheller',
+  'Zinc PCA': 'Zink',
+  'Sulfur': 'Schwefel',
+  'Bakuchiol': 'Bakuchiol',
+  'Panthenol': 'Panthenol',
+  'Allantoin': 'Allantoin',
+  'Centella Asiatica Extract': 'Centella',
+  'Madecassoside': 'Centella',
+  'Asiaticoside': 'Centella',
+  'Sodium Hyaluronate': 'Hyaluron',
+  'Hyaluronic Acid': 'Hyaluron',
+  'Urea': 'Urea',
+  'Melaleuca Alternifolia Leaf Oil': 'Teebaumöl',
+  'Zinc Oxide': 'UV-Filter (mineralisch)',
+  'Titanium Dioxide': 'UV-Filter (mineralisch)',
+};
+
+// Die 26 deklarationspflichtigen Duftstoff-Allergene (EU, Anhang III) plus Parfum
+const FRAGRANCE = [
+  'Parfum', 'Amyl Cinnamal', 'Benzyl Alcohol', 'Cinnamyl Alcohol', 'Citral', 'Eugenol', 'Hydroxycitronellal',
+  'Isoeugenol', 'Amylcinnamyl Alcohol', 'Benzyl Salicylate', 'Cinnamal', 'Coumarin', 'Geraniol',
+  'Hydroxyisohexyl 3-Cyclohexene Carboxaldehyde', 'Anise Alcohol', 'Benzyl Cinnamate', 'Farnesol',
+  'Butylphenyl Methylpropional', 'Linalool', 'Benzyl Benzoate', 'Citronellol', 'Hexyl Cinnamal', 'Limonene',
+  'Methyl 2-Octynoate', 'Alpha-Isomethyl Ionone', 'Evernia Prunastri Extract', 'Evernia Furfuracea Extract',
+];
+const FRAGRANCE_EXTRA_KEYS = ['anisylalcohol'];
+
+// Konservierer, die als Kontaktallergene bekannt sind: Isothiazolinone, Parabene, Formaldehydabspalter
+const PRESERVATIVES = [
+  'Methylisothiazolinone', 'Methylchloroisothiazolinone', 'Benzisothiazolinone',
+  'DMDM Hydantoin', 'Imidazolidinyl Urea', 'Diazolidinyl Urea', 'Quaternium-15',
+  '2-Bromo-2-Nitropropane-1,3-Diol', 'Sodium Hydroxymethylglycinate', '5-Bromo-5-Nitro-1,3-Dioxane',
+  'Methenamine', 'Formaldehyde', 'Benzyl Alcohol',
+];
+const PRESERVATIVE_EXTRA_KEYS = ['bronopol', 'bronidox'];
+
+// Nachschlagetabellen aufbauen
+const CANON_BY_KEY = new Map();
+const TAGS_BY_KEY = new Map();
+function addTag(key, tag) {
+  if (!TAGS_BY_KEY.has(key)) TAGS_BY_KEY.set(key, new Set());
+  TAGS_BY_KEY.get(key).add(tag);
+}
+for (const [canon, syns] of Object.entries(CANON)) {
+  CANON_BY_KEY.set(keyOf(canon), canon);
+  for (const s of syns) CANON_BY_KEY.set(keyOf(s), canon);
+}
+for (const name of Object.keys(ACTIVES)) { CANON_BY_KEY.set(keyOf(name), name); addTag(keyOf(name), 'wirkstoff'); }
+for (const name of FRAGRANCE) { CANON_BY_KEY.set(keyOf(name), name); addTag(keyOf(name), 'duftstoff'); }
+for (const k of FRAGRANCE_EXTRA_KEYS) { CANON_BY_KEY.set(k, 'Anise Alcohol'); }
+for (const name of PRESERVATIVES) { CANON_BY_KEY.set(keyOf(name), name); addTag(keyOf(name), 'konservierer'); }
+for (const k of PRESERVATIVE_EXTRA_KEYS) { CANON_BY_KEY.set(k, '2-Bromo-2-Nitropropane-1,3-Diol'); }
+CANON_BY_KEY.set('bronidox', '5-Bromo-5-Nitro-1,3-Dioxane');
+
+function tagsForCanon(canon) {
+  const key = keyOf(canon);
+  const tags = new Set(TAGS_BY_KEY.get(key) || []);
+  if (/paraben$/.test(key)) tags.add('konservierer');
+  if (/^ceramide/.test(key)) tags.add('wirkstoff');
+  return [...tags];
+}
+
+export function activeGroup(name) {
+  if (ACTIVES[name]) return ACTIVES[name];
+  if (/^ceramide/.test(keyOf(name))) return 'Ceramide';
+  return null;
+}
+
+// Großbuchstaben-Listen (wie auf Verpackungen) in lesbare Schreibweise bringen
+function prettify(s) {
+  const letters = s.replace(/[^A-Za-zÄÖÜäöü]/g, '');
+  if (!letters || letters !== letters.toUpperCase()) return s; // gemischte Schreibweise beibehalten
+  let t = s.toLowerCase().replace(/(^|[\s\-\/(,.])([a-zäöü])/g, (m, p, c) => p + c.toUpperCase());
+  t = t.replace(/\b(Peg|Ppg|Pca|Bht|Bha|Edta|Ci|Dmdm|Hcl|Pvp|Pvm|Ma|Va|Uv|Spf|Hdi|Ipdi|Sd|Ii|Iii|Iv)\b/g, (m) => m.toUpperCase());
+  t = t.replace(/\b(Tea|Mea|Dea|Mipa)(?=-)/g, (m) => m.toUpperCase());
+  return t;
+}
+
+// Text in einzelne Einträge trennen. Kommas in Klammern und zwischen Ziffern
+// (z. B. „1,2-Hexanediol“) trennen nicht.
+export function splitIngredients(text) {
+  let t = String(text || '').replace(/\r/g, '\n');
+  t = t.replace(/-\s*\n\s*/g, '-');      // Zeilenumbruch nach Bindestrich
+  t = t.replace(/\s*\n\s*/g, ' ');        // Live Text bricht Zeilen mitten im Namen um
+  t = t.replace(/\s+/g, ' ').trim();
+  t = t.replace(/^((ingredients?|ingr[eé]dients?|inhaltsstoffe|bestandteile|zutaten|composition|inci|ingredientes|ingredienti)\s*[:\/]?\s*)+/i, '');
+  t = t.replace(/\[\s*\+\s*\/?\s*-\s*\]?\s*(:|may contain|peut contenir|kann enthalten)?\s*:?/gi, ', ');
+  t = t.replace(/\b(may contain|peut contenir|kann enthalten)\s*:?/gi, ', ');
+
+  const out = [];
+  let depth = 0, cur = '';
+  for (let i = 0; i < t.length; i++) {
+    const ch = t[i];
+    if (ch === '(' || ch === '[') depth++;
+    else if ((ch === ')' || ch === ']') && depth > 0) depth--;
+    if (depth === 0 && (ch === ',' || ch === ';' || ch === '•' || ch === '·' || ch === '|')) {
+      if (ch === ',' && /\d/.test(t[i - 1] || '') && /\d/.test(t[i + 1] || '')) { cur += ch; continue; }
+      out.push(cur); cur = ''; continue;
+    }
+    cur += ch;
+  }
+  out.push(cur);
+  return out
+    .map((s) => s.replace(/[\[\]]/g, '').replace(/^[\s.,:*†°¹²³+\-]+|[\s.,:*†°¹²³]+$/g, '').replace(/\*+/g, '').trim())
+    .filter((s) => s.length >= 2 && !/^(and|und|et)$/i.test(s));
+}
+
+// Ein Eintrag → { raw, name, key, tags, group, conc }
+export function normalizeIngredient(raw) {
+  let s = raw;
+  let conc = null;
+  const m = s.match(/(\d+(?:[.,]\d+)?)\s*%/);
+  if (m) {
+    conc = m[1].replace('.', ',');
+    s = s.replace(/\(?\s*\d+(?:[.,]\d+)?\s*%\s*\)?/, '').trim();
+  }
+  s = s.replace(/\s+/g, ' ').trim();
+  const candidates = [s];
+  const pm = s.match(/^(.*?)\s*\((.*?)\)\s*(.*)$/);
+  if (pm) {
+    candidates.push(pm[1] + (pm[3] ? ' ' + pm[3] : ''));
+    candidates.push(pm[2]);
+    candidates.push(pm[1]);
+  }
+  let canon = null;
+  for (const c of candidates) {
+    const hit = CANON_BY_KEY.get(keyOf(c));
+    if (hit) { canon = hit; break; }
+  }
+  const name = canon || prettify(s);
+  const tags = tagsForCanon(name);
+  return { raw, name, key: keyOf(name), tags, group: activeGroup(name), conc };
+}
+
+export function parseIngredients(text) {
+  const seen = new Set();
+  const list = [];
+  for (const part of splitIngredients(text)) {
+    const ing = normalizeIngredient(part);
+    if (!ing.key || seen.has(ing.key)) continue;
+    seen.add(ing.key);
+    list.push(ing);
+  }
+  return list;
+}

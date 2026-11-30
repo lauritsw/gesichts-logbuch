@@ -1,0 +1,6 @@
+MediaPipe Tasks Vision (@mediapipe/tasks-vision 1.2.3)
+Copyright The MediaPipe Authors. Licensed under the Apache License, Version 2.0.
+http://www.apache.org/licenses/LICENSE-2.0
+
+Änderung für das Gesichts-Logbuch: Die eingebaute Nutzungsstatistik
+(Senden an odml.pa.googleapis.com) ist in vision_bundle.js deaktiviert.

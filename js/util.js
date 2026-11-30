@@ -1,0 +1,165 @@
+// Kleine Hilfsfunktionen
+
+export function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+export function uid() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;
+  const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+// ---------- Datum ----------
+export function dateStr(d = new Date()) {
+  const y = d.getFullYear(), m = String(d.getMonth() + 1).padStart(2, '0'), day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+export function todayStr() { return dateStr(new Date()); }
+export function parseDate(s) { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d, 12); }
+export function addDays(s, n) { const d = parseDate(s); d.setDate(d.getDate() + n); return dateStr(d); }
+export function daysBetween(a, b) { return Math.round((parseDate(b) - parseDate(a)) / 86400000); }
+
+const WD = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+const WD_LONG = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
+const MON = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+
+export function fmtDay(s) {
+  const t = todayStr();
+  if (s === t) return 'Heute';
+  if (s === addDays(t, -1)) return 'Gestern';
+  const d = parseDate(s);
+  return `${WD_LONG[d.getDay()]}, ${d.getDate()}. ${MON[d.getMonth()]}`;
+}
+export function fmtDayShort(s) {
+  const d = parseDate(s);
+  return `${WD[d.getDay()]} ${d.getDate()}.${d.getMonth() + 1}.`;
+}
+export function fmtDateTime(ts) {
+  const d = new Date(ts);
+  return `${d.getDate()}.${d.getMonth() + 1}.${d.getFullYear()}, ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} Uhr`;
+}
+export function fmtTime(ts) {
+  const d = new Date(ts);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+export function fmtBytes(n) {
+  if (!n && n !== 0) return '–';
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1).replace('.', ',')} MB`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(2).replace('.', ',')} GB`;
+}
+
+// ---------- Toast ----------
+let toastTimer = null;
+export function toast(msg, ms = 2600) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), ms);
+}
+
+// ---------- Sheets (Überlagerungen) ----------
+const sheetStack = [];
+
+export function openSheet(html, { full = false, cls = '', onClose = null } = {}) {
+  const root = document.getElementById('sheet-root');
+  const wrap = document.createElement('div');
+  wrap.className = `sheet-wrap ${full ? 'full' : ''}`;
+  wrap.innerHTML = `<div class="sheet-backdrop" data-action="sheet-close"></div><div class="sheet ${cls}" role="dialog" aria-modal="true">${html}</div>`;
+  root.appendChild(wrap);
+  document.body.classList.add('no-scroll');
+  requestAnimationFrame(() => wrap.classList.add('open'));
+  const entry = { wrap, onClose };
+  sheetStack.push(entry);
+  return wrap.querySelector('.sheet');
+}
+
+export function closeSheet() {
+  const entry = sheetStack.pop();
+  if (!entry) return;
+  entry.onClose?.();
+  entry.wrap.classList.remove('open');
+  setTimeout(() => entry.wrap.remove(), 220);
+  if (!sheetStack.length) document.body.classList.remove('no-scroll');
+}
+
+export function closeAllSheets() { while (sheetStack.length) closeSheet(); }
+export function topSheet() { return sheetStack.length ? sheetStack[sheetStack.length - 1].wrap.querySelector('.sheet') : null; }
+
+export function confirmDialog(text, { ok = 'OK', cancel = 'Abbrechen', danger = false } = {}) {
+  return new Promise((resolve) => {
+    const el = openSheet(`
+      <div class="dialog">
+        <p class="dialog-text">${esc(text)}</p>
+        <div class="row gap">
+          <button class="btn ghost grow" data-dlg="0">${esc(cancel)}</button>
+          <button class="btn ${danger ? 'danger' : 'primary'} grow" data-dlg="1">${esc(ok)}</button>
+        </div>
+      </div>`, { onClose: () => resolve(false) });
+    el.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-dlg]');
+      if (!b) return;
+      e.stopPropagation();
+      const v = b.dataset.dlg === '1';
+      sheetStack[sheetStack.length - 1].onClose = null;
+      closeSheet();
+      resolve(v);
+    });
+  });
+}
+
+// ---------- Bilder ----------
+// Vorschaubild erzeugen und Helligkeit der Bildmitte messen (0–255)
+export async function makeThumb(blob, maxSide = 480) {
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const w = img.naturalWidth, h = img.naturalHeight;
+    const s = Math.min(1, maxSide / Math.max(w, h));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(w * s));
+    c.height = Math.max(1, Math.round(h * s));
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0, c.width, c.height);
+    const x0 = Math.round(c.width * 0.25), y0 = Math.round(c.height * 0.25);
+    const d = ctx.getImageData(x0, y0, Math.max(1, Math.round(c.width * 0.5)), Math.max(1, Math.round(c.height * 0.5))).data;
+    let sum = 0;
+    for (let i = 0; i < d.length; i += 4) sum += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    const brightness = sum / (d.length / 4);
+    const thumb = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.82));
+    return { thumb, width: w, height: h, brightness };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+// Objekt-URLs für Vorschaubilder sammeln und nach dem nächsten Rendern freigeben
+let liveUrls = [];
+export function blobUrl(blob) {
+  if (!blob) return '';
+  const u = URL.createObjectURL(blob);
+  liveUrls.push(u);
+  return u;
+}
+export function swapUrlGeneration() {
+  const old = liveUrls;
+  liveUrls = [];
+  return () => { for (const u of old) URL.revokeObjectURL(u); };
+}
+
+export function isStandalone() {
+  return window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone === true;
+}
+
+export function median(arr) {
+  if (!arr.length) return null;
+  const a = [...arr].sort((x, y) => x - y);
+  const m = Math.floor(a.length / 2);
+  return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
+}
