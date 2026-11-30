@@ -40,8 +40,9 @@ function photoExt(blob) {
 
 export async function buildBackup() {
   await openDB();
-  const [days, sessions, feelings, products, kv, photos] = await Promise.all(
-    ['days', 'sessions', 'feelings', 'products', 'kv', 'photos'].map((s) => getAll(s))
+  // Gesichtskarten fehlen bewusst: Die App berechnet sie aus den Fotos neu.
+  const [days, sessions, feelings, products, kv, photos, pimples] = await Promise.all(
+    ['days', 'sessions', 'feelings', 'products', 'kv', 'photos', 'pimples'].map((s) => getAll(s))
   );
   const now = Date.now();
   const manifest = {
@@ -50,7 +51,7 @@ export async function buildBackup() {
     dbVersion: DB_VERSION,
     appVersion: APP_VERSION,
     createdAt: new Date(now).toISOString(),
-    stores: { days, sessions, feelings, products, kv: kv.filter((r) => r.key !== 'lastBackupAt') },
+    stores: { days, sessions, feelings, products, pimples, kv: kv.filter((r) => r.key !== 'lastBackupAt') },
     photos: [],
   };
   const files = [];
@@ -135,7 +136,7 @@ export async function restoreBackup(file, onProgress) {
   }
   // Hier würden künftige Daten-Umbauten für ältere Backups stehen (dbVersion < DB_VERSION).
   const st = manifest.stores || {};
-  for (const name of ['days', 'sessions', 'feelings', 'products']) {
+  for (const name of ['days', 'sessions', 'feelings', 'products', 'pimples']) {
     if (Array.isArray(st[name]) && st[name].length) await putMany(name, st[name]);
   }
   if (Array.isArray(st.kv) && st.kv.length) await putMany('kv', st.kv);

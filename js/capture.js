@@ -13,7 +13,7 @@ const WASM_BASE = new URL('../vendor/mediapipe/wasm', import.meta.url).href;
 
 const HOLD_MS = 650;        // so lange muss alles passen, bevor ausgelöst wird
 const SIZE_TOL = 0.07;      // erlaubte Abweichung der Gesichtsgröße
-const SIDE_YAW = 25;        // Drehung für Seitenfotos in Grad
+const SIDE_YAW = 35;        // Drehung für Seitenfotos in Grad (erlaubt etwa 26–45°)
 const VERT_PITCH = 18;      // Neigung für Fotos von unten/oben in Grad
 
 export const ANGLE_DEF = {
@@ -66,37 +66,63 @@ async function loadModelBytes(onStatus) {
   return new Uint8Array(ab);
 }
 
+let bytesPromise = null;
+let filesetPromise = null;
+function modelBytes(onStatus) {
+  if (!bytesPromise) bytesPromise = loadModelBytes(onStatus).catch((e) => { bytesPromise = null; throw e; });
+  return bytesPromise;
+}
+function fileset() {
+  if (!filesetPromise) filesetPromise = FilesetResolver.forVisionTasks(WASM_BASE).catch((e) => { filesetPromise = null; throw e; });
+  return filesetPromise;
+}
+
+async function createLandmarker(mode, onStatus) {
+  const bytes = await modelBytes(onStatus);
+  onStatus?.('Gesichtserkennung startet …');
+  const fs = await fileset();
+  const opts = (delegate, buf) => ({
+    baseOptions: { modelAssetBuffer: buf, delegate },
+    runningMode: mode,
+    numFaces: 1,
+    outputFaceBlendshapes: false,
+    outputFacialTransformationMatrixes: false,
+  });
+  try {
+    const lm = await FaceLandmarker.createFromOptions(fs, opts('GPU', bytes.slice()));
+    modelInfo.delegate = 'GPU';
+    return lm;
+  } catch (e) {
+    console.warn('GPU nicht nutzbar, nehme CPU', e);
+    const lm = await FaceLandmarker.createFromOptions(fs, opts('CPU', bytes.slice()));
+    modelInfo.delegate = 'CPU';
+    return lm;
+  }
+}
+
 let landmarkerPromise = null;
 export function loadLandmarker(onStatus) {
   if (!landmarkerPromise) {
-    landmarkerPromise = (async () => {
-      const bytes = await loadModelBytes(onStatus);
-      onStatus?.('Gesichtserkennung startet …');
-      const fileset = await FilesetResolver.forVisionTasks(WASM_BASE);
-      const opts = (delegate, buf) => ({
-        baseOptions: { modelAssetBuffer: buf, delegate },
-        runningMode: 'VIDEO',
-        numFaces: 1,
-        outputFaceBlendshapes: false,
-        outputFacialTransformationMatrixes: false,
-      });
-      try {
-        const lm = await FaceLandmarker.createFromOptions(fileset, opts('GPU', bytes.slice()));
-        modelInfo.delegate = 'GPU';
-        return lm;
-      } catch (e) {
-        console.warn('GPU nicht nutzbar, nehme CPU', e);
-        const lm = await FaceLandmarker.createFromOptions(fileset, opts('CPU', bytes.slice()));
-        modelInfo.delegate = 'CPU';
-        return lm;
-      }
-    })().catch((e) => {
+    landmarkerPromise = createLandmarker('VIDEO', onStatus).catch((e) => {
       landmarkerPromise = null;
       modelInfo.error = e.message || String(e);
       throw e;
     });
   }
   return landmarkerPromise;
+}
+
+// Zweite Instanz für einzelne Fotos (Gesichtskarte)
+let imageLandmarkerPromise = null;
+export function loadImageLandmarker(onStatus) {
+  if (!imageLandmarkerPromise) {
+    imageLandmarkerPromise = createLandmarker('IMAGE', onStatus).catch((e) => {
+      imageLandmarkerPromise = null;
+      modelInfo.error = e.message || String(e);
+      throw e;
+    });
+  }
+  return imageLandmarkerPromise;
 }
 
 // ---------- Kopfhaltung aus den Gesichtspunkten ----------
@@ -133,8 +159,8 @@ function matchAngle(angle, pose, ref) {
   const pr = pose.pitch - ref.pitch;
   switch (angle) {
     case 'vorne': return Math.abs(pose.yaw) <= 7 && Math.abs(pr) <= ref.frontTol;
-    case 'links': return Math.abs(pose.yaw + SIDE_YAW) <= 9 && Math.abs(pr) <= 14;
-    case 'rechts': return Math.abs(pose.yaw - SIDE_YAW) <= 9 && Math.abs(pr) <= 14;
+    case 'links': return Math.abs(pose.yaw + SIDE_YAW) <= 10 && Math.abs(pr) <= 14;
+    case 'rechts': return Math.abs(pose.yaw - SIDE_YAW) <= 10 && Math.abs(pr) <= 14;
     case 'unten': return Math.abs(pr - VERT_PITCH) <= 7 && Math.abs(pose.yaw) <= 10;
     case 'oben': return Math.abs(pr + VERT_PITCH) <= 7 && Math.abs(pose.yaw) <= 10;
     default: return false;
@@ -154,12 +180,12 @@ function guideAngle(angle, pose, ref) {
       if (pose.yaw < -7) return turnLeft;
       return pr > 0 ? chinDown : chinUp;
     case 'links':
-      if (pose.yaw > -SIDE_YAW + 9) return { text: 'Kopf weiter nach rechts drehen', arrow: '→' };
-      if (pose.yaw < -SIDE_YAW - 9) return { text: 'Etwas weniger drehen', arrow: '←' };
+      if (pose.yaw > -SIDE_YAW + 10) return { text: 'Kopf weiter nach rechts drehen', arrow: '→' };
+      if (pose.yaw < -SIDE_YAW - 10) return { text: 'Etwas weniger drehen', arrow: '←' };
       return pr > 0 ? chinDown : chinUp;
     case 'rechts':
-      if (pose.yaw < SIDE_YAW - 9) return { text: 'Kopf weiter nach links drehen', arrow: '←' };
-      if (pose.yaw > SIDE_YAW + 9) return { text: 'Etwas weniger drehen', arrow: '→' };
+      if (pose.yaw < SIDE_YAW - 10) return { text: 'Kopf weiter nach links drehen', arrow: '←' };
+      if (pose.yaw > SIDE_YAW + 10) return { text: 'Etwas weniger drehen', arrow: '→' };
       return pr > 0 ? chinDown : chinUp;
     case 'unten':
       if (Math.abs(pose.yaw) > 10) return pose.yaw > 0 ? turnRight : turnLeft;

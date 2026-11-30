@@ -3,9 +3,9 @@
 // Migration ergänzt. Migrationen bauen vorhandene Daten um, sie löschen nichts.
 
 const DB_NAME = 'gesichts-logbuch';
-export const DB_VERSION = 1;
+export const DB_VERSION = 2;
 
-export const STORES = ['days', 'sessions', 'photos', 'feelings', 'products', 'kv'];
+export const STORES = ['days', 'sessions', 'photos', 'feelings', 'products', 'kv', 'maps', 'pimples'];
 
 const MIGRATIONS = {
   1(db) {
@@ -21,7 +21,14 @@ const MIGRATIONS = {
     pr.createIndex('barcode', 'barcode');
     db.createObjectStore('kv', { keyPath: 'key' });
   },
-  // 2(db, tx) { ... }  ← spätere Versionen hier ergänzen
+  // Version 2: Gesichtskarten (aus den Fotos berechenbar) und angetippte Pickel
+  2(db) {
+    const m = db.createObjectStore('maps', { keyPath: 'sessionId' });
+    m.createIndex('date', 'date');
+    const p = db.createObjectStore('pimples', { keyPath: 'id' });
+    p.createIndex('firstDate', 'firstDate');
+  },
+  // 3(db, tx) { ... }  ← spätere Versionen hier ergänzen
 };
 
 let dbPromise = null;

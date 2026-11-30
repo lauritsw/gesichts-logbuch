@@ -1,6 +1,8 @@
-# Gesichts-Logbuch – Version 1
+# Gesichts-Logbuch („Skincare“) – Version 2
 
-Web-App fürs iPhone: Gesichtsfotos morgens und abends, Pflege, Hautgefühl, Zucker, Sport, Rasur und Produkte mit Inhaltsstoffen. Alles bleibt auf dem iPhone. Version 1 sammelt Daten, die automatische Erkennung kommt in Version 2 und 3.
+Web-App fürs iPhone: Gesichtsfotos morgens und abends, Pflege, Hautgefühl, Zucker, Sport, Rasur und Produkte mit Inhaltsstoffen. Alles bleibt auf dem iPhone.
+
+Version 2: Gesichtskarte aus allen Winkeln, Belichtungsausgleich, Rötung (Grundton, gereizte Haut, größere Flächen), Pickel antippen, Pickelmale, Hautgefühl-Einordnung, Inhaltsstoff-Verdacht und Auswertung (Tendenz/belastbar). Die automatische Pickelerkennung kommt mit Version 3.
 
 ## Ordner
 
@@ -11,6 +13,7 @@ Web-App fürs iPhone: Gesichtsfotos morgens und abends, Pflege, Hautgefühl, Zuc
 | `manifest.webmanifest`, `icons/` | App-Modus, Name, Icon |
 | `vendor/mediapipe/` | Gesichtspunkte (Apache-2.0), Nutzungsstatistik deaktiviert |
 | `vendor/zbar/` | Barcode-Scanner (LGPL-2.1) |
+| `js/facemesh-data.js` | UV-Koordinaten und Dreiecke des MediaPipe-Standardgesichts (Apache-2.0) |
 | `models/` | hierhin gehört `face_landmarker.task` (siehe unten) |
 
 ## Gesichtsmodell

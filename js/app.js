@@ -1,6 +1,8 @@
-// Gesichts-Logbuch – Version 1
-// Logbuch (Fotos, Pflege, Hautgefühl, Zucker, Sport, Rasur), Produkte mit Barcode,
-// Live-Text-Inhaltsstoffe, Favoriten, Schalter, App-Modus, Backup. Noch ohne Erkennung.
+// Gesichts-Logbuch („Skincare“) – Version 2
+// Version 1: Logbuch (Fotos, Pflege, Hautgefühl, Zucker, Sport, Rasur), Produkte mit Barcode,
+// Live-Text-Inhaltsstoffe, Favoriten, Schalter, App-Modus, Backup.
+// Version 2: Gesichtskarte, Rötung (Grundton, gereizte Haut, Flächen), Pickel antippen,
+// Pickelmale, Hautgefühl-Einordnung, Inhaltsstoff-Verdacht, Auswertung mit Tendenz/belastbar.
 
 import * as db from './db.js';
 import {
@@ -13,6 +15,8 @@ import {
 } from './settings.js';
 import { buildBackup, shareOrDownload, restoreBackup } from './backup.js';
 import { APP_VERSION } from './version.js';
+import { classifyFeeling, firstUse } from './knowledge.js';
+import { MAP_VERSION, ZONE_LABELS, PIMPLE_TYPES, GRID } from './facemap.js';
 
 const state = {
   tab: 'heute',
@@ -316,6 +320,12 @@ VIEWS.heute = async () => {
     <button class="btn ${missing.length ? 'primary' : ''} block" data-action="capture">${btnLabel}</button>
   </section>`;
 
+  // Gesichtskarte
+  if (photos.length) {
+    const days = await db.getAll('days');
+    h += await mapCardHtml(date, slot, photos, { days, sessions, productsById: prodById, firstUseMap: firstUse(sessions) });
+  }
+
   // Pflege
   if (settings.inputs.pflege) {
     const applied = session.products || [];
@@ -350,10 +360,16 @@ VIEWS.heute = async () => {
     h += `<section class="card"><div class="card-head"><div class="card-title">Hautgefühl</div>
       <div class="card-sub">bei Bedarf</div></div>`;
     if (list.length) {
-      h += `<ul class="list">${list.map((f) => `<li><div class="main">
-          <div class="title">${esc(f.art)} · ${esc(f.staerke)}</div>
+      const allFeelings = await db.getAll('feelings');
+      const ctx = { productsById: prodById, firstUseMap: firstUse(sessions), feelings: allFeelings };
+      h += `<ul class="list">${list.map((f) => {
+        const c = classifyFeeling(f, ctx);
+        return `<li><div class="main">
+          <div class="title">${esc(f.art)} · ${esc(f.staerke)} <span class="stage ${c.stage}">${c.stage}</span></div>
           <div class="sub">${esc(f.zeitpunkt)}${f.productId ? ` · ${esc(prodById.get(f.productId)?.name || 'Produkt gelöscht')}` : ''} · ${fmtTime(f.createdAt)}</div>
-        </div><button class="x" data-action="feel-del" data-id="${f.id}" aria-label="Löschen">✕</button></li>`).join('')}</ul>`;
+          <div class="reason">${esc(c.reason)}${c.source ? ` <a href="${esc(c.source.url)}" target="_blank" rel="noopener">Quelle</a>` : ''}</div>
+        </div><button class="x" data-action="feel-del" data-id="${f.id}" aria-label="Löschen">✕</button></li>`;
+      }).join('')}</ul>`;
     }
     h += `<button class="btn block" data-action="feel-add" style="margin-top:${list.length ? 10 : 0}px">+ Hautgefühl eintragen</button></section>`;
   }
@@ -469,6 +485,7 @@ actions.capture = async () => {
     },
   });
   urls.forEach((u) => URL.revokeObjectURL(u));
+  kickMap(sid(date, slot));
   const mi = cap.modelInfo;
   if (mi.source || mi.error) await db.kvSet('modelInfo', { source: mi.source, delegate: mi.delegate, error: mi.error, at: Date.now() });
   render();
@@ -561,6 +578,401 @@ actions['feel-del'] = async (el) => {
   if (!(await confirmDialog('Diesen Eintrag löschen?', { ok: 'Löschen', danger: true }))) return;
   await db.del('feelings', el.dataset.id);
   render();
+};
+
+
+// ---------------------------------------------------------------------------
+// GESICHTSKARTE (Version 2)
+// ---------------------------------------------------------------------------
+const MAP_PENDING = new Set();
+const MAP_FAILED = new Set();
+function fmtNum(x, d = 1) { return Number(x).toFixed(d).replace('.', ','); }
+function dayDiff(a, b) {
+  const pa = a.split('-').map(Number), pb = b.split('-').map(Number);
+  return Math.round((Date.UTC(pb[0], pb[1] - 1, pb[2]) - Date.UTC(pa[0], pa[1] - 1, pa[2])) / 86400000);
+}
+
+function kickMap(s, opts) {
+  if (MAP_PENDING.has(s) || (MAP_FAILED.has(s) && !opts?.force)) return;
+  MAP_PENDING.add(s);
+  MAP_FAILED.delete(s);
+  import('./analysis.js')
+    .then((an) => an.ensureMap(s, opts))
+    .catch((e) => { console.error(e); MAP_FAILED.add(s); toast('Gesichtskarte: ' + (e.message || e), 5000); })
+    .finally(() => {
+      MAP_PENDING.delete(s);
+      const here = (state.tab === 'heute' && sid(state.date, state.slot) === s) || state.tab === 'auswertung';
+      if (here && !document.querySelector('.sheet-wrap, .cam, .viewer, .mapview')) render();
+    });
+}
+
+function zoneIrrText(z) {
+  const name = esc(ZONE_LABELS[z.zone]);
+  return z.share >= 1 ? `${name} (+${fmtNum(z.pct, 0)} %)` : `${name}, auf ${fmtNum(z.share * 100, 0)} % der Fläche (+${fmtNum(z.pct, 0)} %)`;
+}
+
+function cellsPath(cells) {
+  const w = 100 / GRID;
+  return cells.map((c) => `M${((c % GRID) * w).toFixed(3)} ${(Math.floor(c / GRID) * w).toFixed(3)}h${w.toFixed(3)}v${w.toFixed(3)}h-${w.toFixed(3)}Z`).join('');
+}
+
+function mapFigure(src, { active = [], marks = [], areas = [], tapSid = null, overlay = null } = {}) {
+  const pim = active.map((p) => `<circle cx="${(p.u * 100).toFixed(2)}" cy="${(p.v * 100).toFixed(2)}" r="2.2" class="pm-o"/><circle cx="${(p.u * 100).toFixed(2)}" cy="${(p.v * 100).toFixed(2)}" r="2.2" class="pm"/>`).join('');
+  const mk = marks.map((p) => `<circle cx="${(p.u * 100).toFixed(2)}" cy="${(p.v * 100).toFixed(2)}" r="2.2" class="mk ${esc(p.markType || '')}"/>`).join('');
+  const ar = areas.length ? `<path class="area" d="${cellsPath(areas.flatMap((a) => a.cells))}"/>` : '';
+  return `<div class="map-wrap" ${tapSid ? `data-action="map-tap" data-sid="${tapSid}"` : ''}>
+    <img src="${src}" alt="Gesichtskarte">${overlay ? `<img class="heat" src="${overlay}" alt="">` : ''}
+    <svg viewBox="0 0 100 100" preserveAspectRatio="none">${ar}${mk}${pim}</svg></div>`;
+}
+
+async function mapCardHtml(date, slot, photos, ctx) {
+  const s = sid(date, slot);
+  const map = await db.get('maps', s);
+  const sig = photos.map((p) => p.id).sort().join(',');
+  const head = `<div class="card-head"><div class="card-title">Gesichtskarte</div><div class="card-sub">${SLOT_LABEL[slot]}</div></div>`;
+  if (!map || map.sig !== sig || map.version !== MAP_VERSION) {
+    if (MAP_FAILED.has(s)) {
+      return `<section class="card">${head}<p class="hint">Die Karte konnte nicht berechnet werden. Beim ersten Mal braucht die Gesichtserkennung Internet.</p>
+        <button class="btn small block" data-action="map-retry" data-sid="${s}">Erneut versuchen</button></section>`;
+    }
+    kickMap(s);
+    return `<section class="card">${head}<p class="hint">Wird aus den Fotos berechnet … Das dauert einige Sekunden.</p><div class="map-wrap loading-map"></div></section>`;
+  }
+  if (map.error) {
+    return `<section class="card">${head}<p class="hint">${esc(map.error)} Das Gesicht sollte gut zu sehen sein – nimm die Fotos bei Bedarf neu auf.</p>
+      <button class="btn small block" data-action="map-retry" data-sid="${s}">Erneut berechnen</button></section>`;
+  }
+  const an = await import('./analysis.js');
+  const [maps, pimples] = await Promise.all([an.allMaps(), db.getAll('pimples')]);
+  await an.updateMarks(pimples, maps);
+  const { active, marks } = an.pimplesAt(pimples, date);
+  const ir = an.irritationForMap(maps, map);
+  const areas = an.rednessAreas(an.rednessDelta(maps, map));
+  let status;
+  if (!ir.ready) {
+    status = `<p class="hint">Grundton wird gelernt: ${ir.have} von ${ir.need} ${slot === 'morgen' ? 'Morgen' : 'Abend'}karten. Danach zeigt die App, wo die Haut röter ist als üblich.</p>`;
+  } else if (ir.zones.length) {
+    const causes = an.causesBefore(map, ctx);
+    status = `<div class="alert"><strong>Röter als üblich:</strong> ${ir.zones.map(zoneIrrText).join(', ')}${causes.length ? `<br><span class="small">Kurz vorher: ${esc(causes.join(', '))}</span>` : ''}</div>`;
+  } else {
+    status = `<p class="hint">Rötung im üblichen Bereich.</p>`;
+  }
+  if (areas.length) status += `<p class="hint">${areas.length === 1 ? 'Eine größere gerötete Fläche' : `${areas.length} größere gerötete Flächen`}: ${areas.map((a) => ZONE_LABELS[a.zone] || 'Gesicht').join(', ')}.</p>`;
+  const miss = map.missing ? `<p class="hint small">Auf ${map.missing} Foto${map.missing > 1 ? 's' : ''} wurde kein Gesicht erkannt.</p>` : '';
+  return `<section class="card">${head}
+    ${mapFigure(blobUrl(map.blob), { active, marks, areas, tapSid: s })}
+    <div class="map-legend"><span><i class="lg-pimple"></i>Pickel ${active.length}</span><span><i class="lg-mark"></i>Pickelmale ${marks.length}</span></div>
+    <p class="hint small">Stelle antippen = neuen Pickel markieren. Kreis antippen = bearbeiten.</p>
+    ${miss}${status}
+    <button class="btn block small" data-action="map-view" data-sid="${s}">Groß ansehen und Verlauf</button>
+  </section>`;
+}
+
+actions['map-retry'] = (el) => { kickMap(el.dataset.sid, { force: true }); render(); };
+actions['map-view'] = (el) => openMapViewer(el.dataset.sid);
+
+actions['map-tap'] = async (el, e) => {
+  const r = el.getBoundingClientRect();
+  const u = (e.clientX - r.left) / r.width, v = (e.clientY - r.top) / r.height;
+  if (u < 0 || u > 1 || v < 0 || v > 1) return;
+  const an = await import('./analysis.js');
+  const { active, marks } = an.pimplesAt(await db.getAll('pimples'), state.date);
+  const near = [...active, ...marks].map((p) => ({ p, d: Math.hypot(p.u - u, p.v - v) })).sort((a, b) => a.d - b.d)[0];
+  if (near && near.d < 0.03) { openPimpleSheet(near.p); return; }
+  const zone = an.zoneAt(u, v);
+  if (!zone) { toast('Dort ist keine Haut auf der Karte'); return; }
+  openNewPimpleSheet(u, v, zone);
+};
+
+function openNewPimpleSheet(u, v, zone) {
+  let type = null;
+  const el = openSheet(`
+    <div class="sheet-head"><h2>Neuer Pickel</h2><button class="linkbtn" data-action="sheet-close">Abbrechen</button></div>
+    <p class="hint">${esc(ZONE_LABELS[zone])} · ${esc(fmtDay(state.date))}</p>
+    <h3>Art (optional)</h3>
+    <div class="chips">${PIMPLE_TYPES.map((t) => `<button class="chip" data-pt="${esc(t)}">${esc(t)}</button>`).join('')}</div>
+    <button class="btn primary block" data-pp="save" style="margin-top:18px">Markieren</button>`);
+  el.addEventListener('click', async (e) => {
+    const c = e.target.closest('[data-pt]');
+    if (c) {
+      type = type === c.dataset.pt ? null : c.dataset.pt;
+      el.querySelectorAll('[data-pt]').forEach((b) => b.classList.toggle('on', b.dataset.pt === type));
+      return;
+    }
+    if (e.target.closest('[data-pp="save"]')) {
+      await db.put('pimples', {
+        id: uid(), u: Math.round(u * 10000) / 10000, v: Math.round(v * 10000) / 10000, zone,
+        type: type || 'Weiß nicht', firstDate: state.date, firstSlot: state.slot,
+        healedDate: null, markType: null, fadedDate: null, marks: {}, createdAt: Date.now(),
+      });
+      closeSheet();
+      toast('Pickel markiert');
+      render();
+    }
+  });
+}
+
+function openPimpleSheet(p) {
+  const d = state.date;
+  const active = !p.healedDate || p.healedDate > d;
+  let info;
+  if (active) {
+    const n = dayDiff(p.firstDate, d);
+    info = n === 0 ? `Heute markiert (${SLOT_LABEL[p.firstSlot] || ''})` : `Seit ${n} Tag${n === 1 ? '' : 'en'} (seit ${fmtDayShort(p.firstDate)})`;
+  } else {
+    const n = dayDiff(p.firstDate, p.healedDate);
+    info = `Abgeheilt am ${fmtDayShort(p.healedDate)} nach ${n} Tag${n === 1 ? '' : 'en'}`;
+    if (p.markType && p.markType !== 'kein Mal') info += ` · Pickelmal: ${p.markType}${p.fadedDate ? `, verblasst am ${fmtDayShort(p.fadedDate)}` : ''}`;
+  }
+  const el = openSheet(`
+    <div class="sheet-head"><h2>${active ? 'Pickel' : 'Pickelmal'}</h2><button class="linkbtn" data-action="sheet-close">Fertig</button></div>
+    <p class="hint">${esc(ZONE_LABELS[p.zone] || '')} · ${esc(info)}</p>
+    <h3>Art</h3>
+    <div class="chips">${PIMPLE_TYPES.map((t) => `<button class="chip ${p.type === t ? 'on' : ''}" data-pt="${esc(t)}">${esc(t)}</button>`).join('')}</div>
+    <div class="stack" style="margin-top:18px">
+      ${active
+        ? `<button class="btn primary block" data-pp="healed">Abgeheilt (${esc(fmtDay(d))})</button>`
+        : `<button class="btn block" data-pp="unheal">Doch noch nicht abgeheilt</button>
+           ${p.markType && p.markType !== 'kein Mal' && !p.fadedDate ? `<button class="btn block" data-pp="faded">Mal ist verschwunden (${esc(fmtDay(d))})</button>` : ''}`}
+      <button class="btn ghost block" data-pp="delete" style="color:var(--warm)">Löschen</button>
+    </div>`);
+  el.addEventListener('click', async (e) => {
+    const c = e.target.closest('[data-pt]');
+    if (c) {
+      p.type = c.dataset.pt;
+      el.querySelectorAll('[data-pt]').forEach((b) => b.classList.toggle('on', b.dataset.pt === p.type));
+      await db.put('pimples', p);
+      return;
+    }
+    const b = e.target.closest('[data-pp]');
+    if (!b) return;
+    const act = b.dataset.pp;
+    if (act === 'healed') { p.healedDate = d < p.firstDate ? p.firstDate : d; p.marks = {}; p.markType = null; p.fadedDate = null; }
+    if (act === 'unheal') { p.healedDate = null; p.marks = {}; p.markType = null; p.fadedDate = null; }
+    if (act === 'faded') p.fadedDate = d;
+    if (act === 'delete') {
+      if (!(await confirmDialog('Diesen Eintrag löschen?', { ok: 'Löschen', danger: true }))) return;
+      await db.del('pimples', p.id);
+      closeSheet();
+      render();
+      return;
+    }
+    await db.put('pimples', p);
+    closeSheet();
+    if (act === 'healed') toast('Als abgeheilt markiert – das Pickelmal wird ab jetzt gemessen');
+    render();
+  });
+}
+
+// Rötung gegenüber dem Grundton als Farbebene (rot = röter, blau = blasser)
+function heatURL(delta) {
+  const c = document.createElement('canvas');
+  c.width = GRID; c.height = GRID;
+  const ctx = c.getContext('2d'), img = ctx.createImageData(GRID, GRID);
+  for (let i = 0; i < GRID * GRID; i++) {
+    const d = delta[i];
+    if (!Number.isFinite(d) || Math.abs(d) < 1) continue;
+    const a = Math.min(0.75, (Math.abs(d) - 1) / 4 + 0.15);
+    if (d > 0) { img.data[4 * i] = 255; img.data[4 * i + 1] = 40; img.data[4 * i + 2] = 30; }
+    else { img.data[4 * i] = 40; img.data[4 * i + 1] = 110; img.data[4 * i + 2] = 255; }
+    img.data[4 * i + 3] = Math.round(a * 255);
+  }
+  ctx.putImageData(img, 0, 0);
+  return c.toDataURL();
+}
+
+// Häufigkeit: wo in den letzten 30 Tagen Pickel aufgetreten sind
+function densityURL(pimples) {
+  const S = 128, c = document.createElement('canvas');
+  c.width = S; c.height = S;
+  const ctx = c.getContext('2d');
+  for (const p of pimples) {
+    const g = ctx.createRadialGradient(p.u * S, p.v * S, 0, p.u * S, p.v * S, 7);
+    g.addColorStop(0, 'rgba(255,45,30,0.55)');
+    g.addColorStop(1, 'rgba(255,45,30,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(p.u * S - 7, p.v * S - 7, 14, 14);
+  }
+  return c.toDataURL();
+}
+
+async function openMapViewer(startSid) {
+  const an = await import('./analysis.js');
+  const start = await db.get('maps', startSid);
+  if (!start?.blob) return;
+  const all = await an.allMaps();
+  await an.updateMarks(await db.getAll('pimples'), all);
+  const maps = all.filter((m) => m.slot === start.slot);
+  let idx = Math.max(0, maps.findIndex((m) => m.sessionId === startSid));
+  let layer = 'pickel';
+  let url = null;
+  const v = document.createElement('div');
+  v.className = 'mapview';
+  v.innerHTML = `
+    <div class="mv-bar"><button class="btn small" data-mv="close">Schließen</button><div class="grow mv-title"></div></div>
+    <div class="mv-fig"></div>
+    <div class="seg mv-layers">${[['pickel', 'Pickel'], ['roetung', 'Rötung'], ['haeufig', 'Häufigkeit']].map(([k, l]) =>
+      `<button data-mv-layer="${k}" class="${k === layer ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <p class="hint mv-info"></p>
+    ${maps.length > 1 ? `<input type="range" class="mv-range" min="0" max="${maps.length - 1}" value="${idx}" aria-label="Tag">
+    <div class="mv-range-labels"><span>${fmtDayShort(maps[0].date)}</span><span>${fmtDayShort(maps.at(-1).date)}</span></div>` : ''}`;
+  document.body.appendChild(v);
+  document.body.classList.add('no-scroll');
+  const draw = async () => {
+    const m = maps[idx];
+    v.querySelector('.mv-title').textContent = `${fmtDay(m.date)} · ${SLOT_LABEL[m.slot]}`;
+    if (url) URL.revokeObjectURL(url);
+    url = URL.createObjectURL(m.blob);
+    const pimples = await db.getAll('pimples');
+    let fig, info;
+    if (layer === 'pickel') {
+      const { active, marks } = an.pimplesAt(pimples, m.date);
+      fig = mapFigure(url, { active, marks });
+      info = `${active.length} Pickel und ${marks.length} Pickelmale an diesem Tag. Gestrichelt: Pickelmal (rot oder braun).`;
+    } else if (layer === 'roetung') {
+      const delta = an.rednessDelta(all, m);
+      if (!delta) {
+        fig = mapFigure(url);
+        info = 'Noch kein Grundton – dafür braucht es mindestens 4 frühere Karten zur selben Tageszeit.';
+      } else {
+        const areas = an.rednessAreas(delta);
+        fig = mapFigure(url, { areas, overlay: heatURL(delta) });
+        info = `Rot = röter als dein Grundton, Blau = blasser.${areas.length ? ` ${areas.length} größere gerötete Fläche${areas.length > 1 ? 'n' : ''}.` : ''}`;
+      }
+    } else {
+      const recent = pimples.filter((p) => !p.deleted && p.firstDate <= m.date && dayDiff(p.firstDate, m.date) < 30);
+      fig = mapFigure(url, { overlay: densityURL(recent) });
+      info = `${recent.length} Pickel in den 30 Tagen bis zu diesem Tag. Je kräftiger, desto häufiger.`;
+    }
+    v.querySelector('.mv-fig').innerHTML = fig;
+    v.querySelector('.mv-info').textContent = info;
+  };
+  const close = () => { if (url) URL.revokeObjectURL(url); v.remove(); document.body.classList.remove('no-scroll'); };
+  v.addEventListener('click', (e) => {
+    if (e.target.closest('[data-mv="close"]')) { close(); return; }
+    const l = e.target.closest('[data-mv-layer]');
+    if (l) {
+      layer = l.dataset.mvLayer;
+      v.querySelectorAll('[data-mv-layer]').forEach((b) => b.classList.toggle('on', b === l));
+      draw();
+    }
+  });
+  v.querySelector('.mv-range')?.addEventListener('input', (e) => { idx = Number(e.target.value); draw(); });
+  draw();
+}
+
+// ---------------------------------------------------------------------------
+// AUSWERTUNG (Version 2)
+// ---------------------------------------------------------------------------
+function statusBadge(st) {
+  return `<span class="status ${st === 'belastbar' ? 'firm' : 'trend'}">${st === 'belastbar' ? 'belastbar' : 'Tendenz'}</span>`;
+}
+function pctText(r, more, less) {
+  const v = Math.abs(r.pct);
+  if (v < 0.5) return r.refKind === 'weeks' ? 'praktisch unverändert seit 4 Wochen' : `praktisch unverändert seit dem Anfang (${r.refRange})`;
+  const ref = r.refKind === 'weeks' ? 'als vor 4 Wochen' : `als am Anfang (${r.refRange})`;
+  return `${fmtNum(v, 0)} % ${r.pct < 0 ? less : more} ${ref}`;
+}
+function signed(x) {
+  const r = Math.round(x);
+  return r === 0 ? '0' : `${r < 0 ? '−' : '+'}${Math.abs(r)}`;
+}
+function rangeText(r) {
+  const lo = Math.min(r.lo, r.hi), hi = Math.max(r.lo, r.hi);
+  return `wahrscheinlich zwischen ${signed(lo)} und ${signed(hi)} %`;
+}
+
+VIEWS.auswertung = async () => {
+  const an = await import('./analysis.js');
+  const kn = await import('./knowledge.js');
+  // Fehlende Karten im Hintergrund nachrechnen
+  const [photos, mapsRaw] = await Promise.all([db.getAll('photos'), db.getAll('maps')]);
+  const sessionsWithPhotos = new Map();
+  for (const p of photos) sessionsWithPhotos.set(p.sessionId, (sessionsWithPhotos.get(p.sessionId) || []).concat(p.id));
+  const mapBy = new Map(mapsRaw.map((m) => [m.sessionId, m]));
+  const todo = [...sessionsWithPhotos.entries()].filter(([s, ids]) => {
+    const m = mapBy.get(s);
+    return !m || m.version !== MAP_VERSION || m.sig !== [...ids].sort().join(',');
+  }).map(([s]) => s);
+  const next = todo.find((x) => !MAP_FAILED.has(x));
+  if (next) kickMap(next);
+
+  const rep = await an.computeReport();
+  const [products, sessions, feelings] = await Promise.all([db.getAll('products'), db.getAll('sessions'), db.getAll('feelings')]);
+  const productsById = new Map(products.map((p) => [p.id, p]));
+  const ctx = { productsById, firstUseMap: kn.firstUse(sessions), feelings };
+  const classified = new Map(feelings.map((f) => [f.id, kn.classifyFeeling(f, ctx)]));
+  const sus = kn.ingredientSuspicion({ products, sessions, feelings, classified });
+
+  let h = `<h1 class="page-title">Auswertung</h1>
+    <p class="hint"><strong>Tendenz</strong> = früher Hinweis, noch unsicher. <strong>Belastbar</strong> = ab 4 Wochen Daten. Alle Angaben sind Zusammenhänge, keine Ursachen.</p>`;
+  if (todo.length) h += `<div class="banner">Noch ${todo.length} Gesichtskarte${todo.length > 1 ? 'n' : ''} in Arbeit – die Zahlen ergänzen sich gleich.</div>`;
+
+  // Rötung je Zone
+  h += `<section class="card"><div class="card-head"><div class="card-title">Rötung</div><div class="card-sub">Morgenfotos · ${esc(an.METRIC_LABEL[rep.metric])}</div></div>`;
+  if (!rep.nMornings) h += `<p class="hint">Noch keine Morgenkarte. Die Rötung wird aus den Morgenfotos gemessen, weil die Haut dann am ruhigsten ist.</p>`;
+  else {
+    h += Object.entries(rep.redness).map(([z, r]) => {
+      if (r.status === 'wenig') return `<div class="res-row"><div class="res-main"><span>${esc(ZONE_LABELS[z])}</span><span class="muted">noch zu wenig Daten</span></div><div class="reason">${r.have} von ${r.need} Morgenkarten</div></div>`;
+      return `<div class="res-row"><div class="res-main"><span>${esc(ZONE_LABELS[z])}</span>${statusBadge(r.status)}</div>
+        <div>${esc(pctText(r, 'röter', 'weniger rot'))}</div>
+        <div class="reason">${rangeText(r)} · Messtage: ${r.nBefore} vorher, ${r.nAfter} jetzt</div></div>`;
+    }).join('');
+  }
+  h += `</section>`;
+
+  // Pickel
+  const P = rep.pimples;
+  h += `<section class="card"><div class="card-head"><div class="card-title">Pickel</div><div class="card-sub">${P.total} markiert</div></div>`;
+  if (!P.total) h += `<p class="hint">Noch keine Pickel markiert. Auf der Gesichtskarte unter „Heute“ einfach die Stelle antippen.</p>`;
+  else {
+    h += `<div class="res-row"><div class="res-main"><span>Gerade aktiv</span><span>${P.active}</span></div></div>`;
+    h += `<div class="res-row"><div class="res-main"><span>Neu in den letzten 7 Tagen</span><span>${P.lastWeek}</span></div>
+      <div class="reason">${P.before != null ? `vorher im Schnitt ${fmtNum(P.before)} pro Woche` : 'Vergleich ab der zweiten Woche'}</div></div>`;
+    if (P.heal) h += `<div class="res-row"><div class="res-main"><span>Abheildauer</span>${statusBadge(P.heal.status)}</div>
+      <div>im Schnitt ${fmtNum(P.heal.mean)} Tage</div><div class="reason">wahrscheinlich ${fmtNum(P.heal.lo)}–${fmtNum(P.heal.hi)} Tage · ${P.heal.n} abgeheilte Pickel</div></div>`;
+    const types = Object.entries(P.types).sort((a, b) => b[1] - a[1]);
+    h += `<div class="res-row"><div class="res-main"><span>Arten</span></div><div class="reason">${types.map(([t, n]) => `${esc(t)} ${fmtNum(n / P.total * 100, 0)} %`).join(' · ')}</div></div>`;
+    const zs = Object.entries(P.zones).sort((a, b) => b[1] - a[1]);
+    if (zs.length) h += `<div class="res-row"><div class="res-main"><span>Wo am häufigsten</span></div><div class="reason">${zs.map(([z, n]) => `${esc(ZONE_LABELS[z])} ${n}`).join(' · ')}</div></div>`;
+  }
+  h += `</section>`;
+
+  // Pickelmale
+  h += `<section class="card"><div class="card-head"><div class="card-title">Pickelmale</div><div class="card-sub">gemessen auf Morgenkarten</div></div>
+    <div class="res-row"><div class="res-main"><span>Sichtbar</span><span>${Object.keys(P.marks).length ? Object.entries(P.marks).map(([t, n]) => `${n} ${esc(t)}`).join(' · ') : 'keine'}</span></div></div>`;
+  if (P.fade) h += `<div class="res-row"><div class="res-main"><span>Verblassdauer</span>${statusBadge(P.fade.status)}</div>
+    <div>im Schnitt ${fmtNum(P.fade.mean)} Tage</div><div class="reason">wahrscheinlich ${fmtNum(P.fade.lo)}–${fmtNum(P.fade.hi)} Tage · ${P.fade.n} verblasste Male</div></div>`;
+  else if (!P.heal) h += `<p class="hint" style="margin-top:8px">Sobald ein markierter Pickel als abgeheilt eingetragen ist, misst die App, ob ein rotes oder braunes Mal bleibt und wie schnell es verblasst.</p>`;
+  else h += `<p class="hint" style="margin-top:8px">Noch kein Mal verblasst – die Verblassdauer erscheint, sobald das erste verschwunden ist.</p>`;
+  h += `</section>`;
+
+  // Hautreizung
+  h += `<section class="card"><div class="card-head"><div class="card-title">Hautreizung</div><div class="card-sub">letzte 14 Tage</div></div>`;
+  if (!rep.events.length) h += `<p class="hint">Keine Rötung deutlich über deinem Grundton${rep.nMaps < 5 ? ' – der Grundton braucht noch ein paar Karten' : ''}.</p>`;
+  else h += rep.events.map((ev) => `<div class="res-row"><div class="res-main"><span>${esc(fmtDayShort(ev.map.date))} ${esc(SLOT_LABEL[ev.map.slot])}</span></div>
+    <div>${ev.zones.map(zoneIrrText).join(', ')}</div>
+    <div class="reason">${ev.causes.length ? `Kurz vorher: ${esc(ev.causes.join(', '))}` : 'Keine Rasur oder Pflege kurz vorher eingetragen'}</div></div>`).join('');
+  h += `</section>`;
+
+  // Inhaltsstoff-Verdacht
+  h += `<section class="card"><div class="card-head"><div class="card-title">Inhaltsstoff-Verdacht</div></div>`;
+  if (sus.status === 'none') h += `<p class="hint">Noch keine Reizung eingetragen, die über die erwarteten Reaktionen eines Wirkstoffs hinausgeht.</p>`;
+  else {
+    h += `<p class="hint">Reizung nach: ${esc(sus.irritated.join(', '))}${sus.tolerated.length ? ` · gut vertragen: ${esc(sus.tolerated.join(', '))}` : ''}</p>`;
+    if (sus.status === 'suspects') {
+      h += sus.suspects.map((x, i) => `<div class="res-row"><div class="res-main"><span>${i === 0 ? 'Erster Verdacht: ' : ''}${esc(x.ing.name)}</span></div>${x.why ? `<div class="reason">${esc(x.why)}</div>` : ''}</div>`).join('');
+      h += `<p class="hint small" style="margin-top:8px">${sus.weak ? 'Bisher nur ein gereiztes Produkt und kein gut vertragenes zum Vergleich – der Verdacht ist noch schwach. ' : ''}Zum Prüfen ein Produkt ohne ${esc(sus.suspects[0].ing.name)} ausprobieren. <a href="${kn.SOURCES.goossens.url}" target="_blank" rel="noopener">Quelle</a></p>`;
+    } else {
+      h += `<p class="hint">Kein Inhaltsstoff steckt in allen gereizten Produkten und fehlt zugleich in den gut vertragenen.</p>`;
+    }
+  }
+  h += `</section>`;
+
+  if (rep.rosacea) {
+    h += `<div class="banner warm"><strong>Grundton auf Nase und Wangen steigt</strong>Seit Wochen dauerhaft röter (+${fmtNum(rep.rosacea.delta)} a*). Dauerhafte Rötung dort und sichtbare Äderchen gehören zu den Anzeichen von Rosazea – lass das hautärztlich anschauen. <a href="https://www.aad.org/public/diseases/rosacea/what-is/symptoms" target="_blank" rel="noopener">Quelle</a></div>`;
+  }
+  return h;
 };
 
 // ---------------------------------------------------------------------------
@@ -922,6 +1334,7 @@ VIEWS.einstellungen = async () => {
       <dt>Foto-Aufnahme</dt><dd>${typeof ImageCapture !== 'undefined' ? 'Kamerafoto (ImageCapture)' : 'Videobild (ImageCapture fehlt)'}</dd>
     </dl>
     <button class="btn block small" style="margin-top:12px" data-action="check-update">Nach Update suchen</button>
+    <button class="btn block small" style="margin-top:8px" data-action="maps-rebuild">Gesichtskarten neu berechnen</button>
   </section>`;
 
   return h;
@@ -952,6 +1365,15 @@ actions['check-update'] = async () => {
   toast('Suche nach Updates …');
   try { await state.swReg.update(); } catch {}
   setTimeout(() => { if (!state.updateWaiting) toast('Kein Update gefunden'); }, 4000);
+};
+
+actions['maps-rebuild'] = async () => {
+  if (!(await confirmDialog('Alle Gesichtskarten aus den Fotos neu berechnen? Markierte Pickel bleiben erhalten.', { ok: 'Neu berechnen' }))) return;
+  const maps = await db.getAll('maps');
+  for (const m of maps) await db.del('maps', m.sessionId);
+  await db.kvSet('chromo', null);
+  toast('Karten werden beim Öffnen neu berechnet');
+  render();
 };
 
 actions['backup-build'] = async (el) => {
