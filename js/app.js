@@ -924,10 +924,6 @@ VIEWS.einstellungen = async () => {
     <button class="btn block small" style="margin-top:12px" data-action="check-update">Nach Update suchen</button>
   </section>`;
 
-  h += `<section class="card"><div class="card-head"><div class="card-title">Hinweise</div></div>
-    <p class="hint">Die App gibt Hinweise und Zusammenhänge, keine Diagnosen. Sie ersetzt keinen Arztbesuch.</p>
-    <p class="hint" style="margin:0">Fotos, Einträge und Auswertungen bleiben auf diesem iPhone. Nach außen geht nur die Barcode-Nummer an Open Beauty Facts – und, falls das Gesichtsmodell nicht mit hochgeladen wurde, einmalig dessen Download bei Google (ohne Fotos oder Daten).</p>
-  </section>`;
   return h;
 };
 
