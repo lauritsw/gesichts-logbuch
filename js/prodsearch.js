@@ -1,7 +1,8 @@
 // Produktsuche auf dem Gerät: Namensliste aus Open Beauty Facts (data/obf-index.json,
 // wöchentlich aktualisiert). Findet Marken, Wortteile („azelain“ → Azelainsäure-Serum),
 // kleine Tippfehler („acelain“) und einige deutsch/englische Wirkstoffnamen.
-// Enthält Daten von Open Beauty Facts, verfügbar unter der Open Database License (ODbL).
+// Enthält Daten von Open Beauty Facts, verfügbar unter der Open Database License (ODbL);
+// Produktfotos von Open Beauty Facts unter CC BY-SA 3.0.
 
 const URL_INDEX = new URL('../data/obf-index.json', import.meta.url).href;
 
@@ -20,12 +21,15 @@ export function loadIndex() {
       if (!res.ok) throw new Error(`Produktliste nicht verfügbar (${res.status})`);
       const data = await res.json();
       const vocab = new Set();
-      const items = data.p.map(([code, name, brand, ing]) => {
+      const base = data.foto_basis || 'https://images.openbeautyfacts.org/images/products/';
+      const items = [];
+      for (const [code, name, brand, ing, img] of data.p) {
+        if (!ing) continue; // nur Produkte mit Inhaltsstoffliste
         const hay = norm(`${brand} ${name}`);
         const words = [...new Set(hay.split(' ').filter(Boolean))];
         for (const w of words) vocab.add(w);
-        return { code, name, brand, ing: !!ing, words, brandN: norm(brand) };
-      });
+        items.push({ code, name, brand, ing: true, image: img ? base + img : '', words, brandN: norm(brand) });
+      }
       idx = { at: data.at, n: items.length, items, vocab: [...vocab] };
       tokenCache.clear();
       return idx;

@@ -499,8 +499,12 @@ textarea.input { min-height: 140px; resize: vertical; line-height: 1.4; }
 .ocr-actions > * { flex: 1; }
 .ps-cands .chips { margin-bottom: 8px; }
 .ps-list { display: flex; flex-direction: column; gap: 8px; }
-.ps-item { display: flex; gap: 12px; align-items: center; text-align: left; padding: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--ink); }
-.ps-item img, .ps-noimg { width: 52px; height: 52px; object-fit: contain; border-radius: 8px; background: var(--seg-bg); flex: none; }
+.ps-item { display: flex; gap: 14px; align-items: center; text-align: left; padding: 10px; min-height: 104px; border: 1px solid var(--line); border-radius: 16px; background: var(--card); color: var(--ink); }
+.ps-img { width: 84px; height: 84px; border-radius: 12px; background: var(--seg-bg); flex: none; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+.ps-img:empty::after { content: ''; width: 30px; height: 40px; border: 2px solid var(--line); border-radius: 8px 8px 6px 6px; }
+.ps-img img { width: 100%; height: 100%; object-fit: contain; background: #fff; }
+.ps-txt strong { font-size: 16.5px; line-height: 1.25; display: block; }
+.ps-brand { font-size: 14px; color: var(--ink-2); margin-top: 3px; }
 .add-bar { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; }
 .add-bar .btn { padding: 10px 6px; min-height: 52px; white-space: normal; line-height: 1.2; font-size: 15px; text-align: center; }
 .ps-buttons { display: grid; grid-template-columns: auto 1fr; gap: 8px; margin: 10px 0 6px; }
