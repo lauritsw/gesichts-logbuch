@@ -1244,7 +1244,7 @@ VIEWS.produkte = async () => {
     </div>`;
   if (!list.length) {
     return h + `<div class="card empty-state"><div class="big">Noch keine Produkte</div>
-      Einmal pro Produkt den Barcode scannen. Fehlt die Inhaltsstoffliste, scannst du die Rückseite per Live Text.</div>`;
+      Einmal pro Produkt den Barcode scannen. Findet die App es nicht, suchst du über den Namen. Fehlt die Inhaltsstoffliste, fotografierst du die Rückseite.</div>`;
   }
   if (list.length > 6) h += `<input class="input searchbar" type="search" placeholder="Suchen" data-input="prod-search" autocomplete="off">`;
   h += `<div class="card" style="padding-top:4px;padding-bottom:4px">${list.map((p) => {
@@ -1314,7 +1314,11 @@ function openProductEditor(prod, { notice = null } = {}) {
       <div class="chips" data-pe-type>${PRODUCT_TYPES.map((t) => `<button class="chip ${p.type === t ? 'on' : ''}" data-type="${t}">${t}</button>`).join('')}</div>
     </div>
     <div class="field"><span>Inhaltsstoffe</span>
-      <div class="livetext"><strong>Rückseite scannen mit Live Text:</strong> ins Feld tippen, dann lange drücken → Symbol „Text scannen“ → Kamera auf die Liste halten → „Einfügen“.</div>
+      <div class="ocr-row">
+        <label class="btn small primary photo-btn">Liste fotografieren<input type="file" accept="image/*" capture="environment" data-photo="ing"></label>
+        <label class="btn small photo-btn">Aus Fotos wählen<input type="file" accept="image/*" data-photo="ing"></label>
+      </div>
+      <p class="small muted" style="margin:0 0 8px">Die App findet die Liste auf dem Foto und setzt sie ein. Am besten nah ran, gerade und gut beleuchtet.</p>
       <textarea class="input" name="ingredientsText" placeholder="z. B. Aqua, Glycerin, Niacinamide, …" autocomplete="off" autocorrect="off" spellcheck="false">${esc(p.ingredientsText)}</textarea>
     </div>
     <div class="ing-preview"></div>
@@ -1331,6 +1335,20 @@ function openProductEditor(prod, { notice = null } = {}) {
   const updatePreview = () => { preview.innerHTML = ingredientPreview(ta.value, p.concentrations).html; };
   updatePreview();
   ta.addEventListener('input', updatePreview);
+  el.addEventListener('change', async (e) => {
+    const inp = e.target.closest('input[data-photo="ing"]');
+    if (!inp?.files?.[0]) return;
+    const file = inp.files[0];
+    inp.value = '';
+    const { openIngredientScan } = await import('./textscan.js');
+    const text = await openIngredientScan(file);
+    if (!text) return;
+    if (ta.value.trim() && ta.value.trim() !== text
+      && !(await confirmDialog('Die vorhandene Liste durch die erkannte ersetzen?', { ok: 'Ersetzen' }))) return;
+    ta.value = text;
+    updatePreview();
+    toast('Liste übernommen – kurz mit der Verpackung vergleichen');
+  });
   el.addEventListener('input', (e) => {
     const c = e.target.closest('[data-conc]');
     if (c) p.concentrations[c.dataset.conc] = c.value.trim();
@@ -1403,6 +1421,17 @@ function openProductEditor(prod, { notice = null } = {}) {
   }
 }
 
+async function openSearchFor({ barcode = '' } = {}) {
+  const { openProductSearch } = await import('./textscan.js');
+  openProductSearch({
+    barcode,
+    onPick: (data, notice) => openProductEditor(data, { notice }),
+    onManual: () => openProductEditor(barcode ? { barcode } : {}, {
+      notice: barcode ? { warm: true, text: 'Nicht in Open Beauty Facts. Name eintragen und die Liste fotografieren.' } : null,
+    }),
+  });
+}
+
 async function openScanner() {
   const { startScanner, lookupOpenBeautyFacts, validGtin } = await import('./barcode.js');
   const root = document.createElement('div');
@@ -1416,7 +1445,10 @@ async function openScanner() {
       <div class="scan-status">Barcode in den Rahmen halten</div>
       <div class="row gap"><input class="input grow" inputmode="numeric" placeholder="oder Nummer eintippen" data-s-input>
         <button class="btn primary" data-s="manual">OK</button></div>
-      <button class="btn ghost block" data-s="none" style="margin-top:10px;color:#fff;border-color:#666">Ohne Barcode anlegen</button>
+      <div class="row gap" style="margin-top:10px">
+        <button class="btn ghost grow" data-s="search" style="color:#fff;border-color:#666">Nach Namen suchen</button>
+        <button class="btn ghost grow" data-s="none" style="color:#fff;border-color:#666">Ohne Barcode anlegen</button>
+      </div>
     </div>`;
   document.body.appendChild(root);
   document.body.classList.add('no-scroll');
@@ -1450,13 +1482,15 @@ async function openScanner() {
         data = { ...data, name: r.name, brand: r.brand, ingredientsText: r.ingredientsText, type: r.type, source: 'Open Beauty Facts' };
         notice = r.ingredientsText
           ? { text: 'Aus Open Beauty Facts übernommen. Kurz mit der Verpackung vergleichen – die Datenbank wird von Freiwilligen gepflegt.' }
-          : { warm: true, text: 'Produkt gefunden, aber ohne Inhaltsstoffliste. Bitte die Rückseite per Live Text scannen.' };
+          : { warm: true, text: 'Produkt gefunden, aber ohne Inhaltsstoffliste. Bitte die Liste fotografieren.' };
       } else {
-        notice = { warm: true, text: 'Nicht in Open Beauty Facts. Name eintragen und die Inhaltsstoffe per Live Text scannen.' };
+        close();
+        openSearchFor({ barcode: code });
+        return;
       }
     } catch (e) {
       console.warn(e);
-      notice = { warm: true, text: 'Open Beauty Facts ist gerade nicht erreichbar. Inhaltsstoffe per Live Text scannen.' };
+      notice = { warm: true, text: 'Open Beauty Facts ist gerade nicht erreichbar. Name eintragen und die Liste fotografieren.' };
     }
     close();
     openProductEditor(data, { notice });
@@ -1467,6 +1501,7 @@ async function openScanner() {
     if (!b) return;
     if (b.dataset.s === 'close') close();
     if (b.dataset.s === 'none') { close(); openProductEditor({}); }
+    if (b.dataset.s === 'search') { close(); openSearchFor({}); }
     if (b.dataset.s === 'manual') {
       const v = root.querySelector('[data-s-input]').value.replace(/\D/g, '');
       if (!v) return;

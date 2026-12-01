@@ -2,9 +2,10 @@
 // Bei jedem Update VERSION erhöhen (gleich wie in js/version.js).
 // Fotos und Einträge liegen in IndexedDB und werden hier nie angefasst.
 
-const VERSION = '3.0.0';
+const VERSION = '3.1.0';
 const CACHE = `gl-app-${VERSION}`;
 const ORT_CACHE = 'gl-ort-1.31.1';
+const OCR_CACHE = 'gl-ocr-7.0.0';
 
 const ASSETS = [
   './',
@@ -32,6 +33,8 @@ const ASSETS = [
   './js/detect.js',
   './js/detect-worker.js',
   './js/suggest.js',
+  './js/ocr.js',
+  './js/textscan.js',
   './vendor/mediapipe/vision_bundle.js',
   './vendor/mediapipe/wasm/vision_wasm_internal.js',
   './vendor/mediapipe/wasm/vision_wasm_internal.wasm',
@@ -57,7 +60,7 @@ self.addEventListener('activate', (event) => {
     for (const key of await caches.keys()) {
       // Nur alte App-Versionen löschen. Modell-Cache (gl-model-…) und Erkennung (gl-ort-…) bleiben,
       // außer eine ältere ONNX-Runtime-Version.
-      if ((key.startsWith('gl-app-') && key !== CACHE) || (key.startsWith('gl-ort-') && key !== ORT_CACHE)) await caches.delete(key);
+      if ((key.startsWith('gl-app-') && key !== CACHE) || (key.startsWith('gl-ort-') && key !== ORT_CACHE) || (key.startsWith('gl-ocr-') && key !== OCR_CACHE)) await caches.delete(key);
     }
     await self.clients.claim();
   })());
@@ -77,9 +80,11 @@ self.addEventListener('fetch', (event) => {
 
   // Erkennung (Version 3): ONNX Runtime Web erst bei Bedarf laden und dann behalten –
   // eigener Speicher, der bei App-Updates nicht gelöscht wird
-  if (url.pathname.includes('/vendor/ort/')) {
+  // Texterkennung (3.1) genauso: Tesseract.js erst bei Bedarf, dann behalten
+  const lazy = url.pathname.includes('/vendor/ort/') ? ORT_CACHE : url.pathname.includes('/vendor/tesseract/') ? OCR_CACHE : null;
+  if (lazy) {
     event.respondWith((async () => {
-      const cache = await caches.open(ORT_CACHE);
+      const cache = await caches.open(lazy);
       const hit = await cache.match(req, { ignoreSearch: true });
       if (hit) return hit;
       const res = await fetch(req);

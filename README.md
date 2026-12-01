@@ -12,6 +12,8 @@ Version 2: Gesichtskarte aus allen Winkeln, Belichtungsausgleich, Rötung (Grund
 
 3.0: Automatische Erkennung. Nach jeder Fotoserie sucht ein eigenes Startmodell (YOLO26s, trainiert auf öffentlichen Roboflow-Daten, Klassen Pickel und Pickelmal) auf jedem Foto. Funde werden über das Gesichtsnetz auf die Karte übertragen, aus mehreren Winkeln zusammengelegt und als Vorschläge gezeigt; gezählt wird nur, was bestätigt wird. Das Modell rechnet auf dem iPhone (ONNX Runtime Web im Hintergrund), wird beim ersten Mal geladen (ca. 38 MB + 15 MB) und dann gespeichert.
 
+3.1: Inhaltsstoffliste per Foto (Texterkennung Tesseract.js auf dem Gerät, Liste wird automatisch gefunden und eingesetzt, Zeilen an-/abwählbar). Wird ein Barcode nicht gefunden, Suche in Open Beauty Facts über Marke und Namen – auch per Foto von der Vorderseite.
+
 ## Ordner
 
 | Pfad | Inhalt |
@@ -24,6 +26,7 @@ Version 2: Gesichtskarte aus allen Winkeln, Belichtungsausgleich, Rötung (Grund
 | `js/facemesh-data.js` | UV-Koordinaten und Dreiecke des MediaPipe-Standardgesichts (Apache-2.0) |
 | `models/` | `face_landmarker.task` (siehe unten) und `pickel-v1.onnx` (Erkennungsmodell, Version 3) |
 | `vendor/ort/` | ONNX Runtime Web 1.31.1 (MIT), nur WebAssembly |
+| `vendor/tesseract/` | Tesseract.js 7.0.0 mit Core und englischen Sprachdaten (Apache-2.0) |
 
 ## Gesichtsmodell
 

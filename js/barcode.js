@@ -102,3 +102,23 @@ export async function lookupOpenBeautyFacts(code) {
     type: guessType(p.categories_tags),
   };
 }
+
+// Suche über Name/Marke (Volltextsuche gibt es nur in der alten Schnittstelle search.pl).
+// Open Beauty Facts erlaubt höchstens 10 Suchen pro Minute – darum nur auf Knopfdruck.
+// Ergebnis: [{ code, name, brand, ingredientsText, type, image }]
+export async function searchOpenBeautyFacts(term) {
+  const fields = 'code,product_name,product_name_de,generic_name,brands,ingredients_text,ingredients_text_de,ingredients_text_en,ingredients_text_fr,categories_tags,image_front_small_url';
+  const url = `https://world.openbeautyfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(term)}&search_simple=1&action=process&json=1&page_size=20&fields=${fields}`;
+  const res = await fetch(url, { headers: { Accept: 'application/json' } });
+  if (!res.ok) throw new Error(`Open Beauty Facts antwortet mit ${res.status}`);
+  const data = await res.json();
+  return (data.products || []).map((p) => ({
+    code: p.code || '',
+    name: p.product_name_de || p.product_name || p.generic_name || '',
+    brand: (p.brands || '').split(',')[0].trim(),
+    ingredientsText: p.ingredients_text || p.ingredients_text_de || p.ingredients_text_en || p.ingredients_text_fr || '',
+    type: guessType(p.categories_tags),
+    image: /^https:\/\/images\.openbeautyfacts\.org\//.test(p.image_front_small_url || '') ? p.image_front_small_url : '',
+  })).filter((p) => p.name || p.brand);
+}
+

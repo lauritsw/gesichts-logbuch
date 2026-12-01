@@ -1,0 +1,8 @@
+Tesseract.js 7.0.0 und Tesseract.js-core 7.0.0 (https://github.com/naptha/tesseract.js)
+Lizenz: Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0)
+
+Tesseract OCR (https://github.com/tesseract-ocr/tesseract) – Apache License 2.0
+Sprachdaten lang/eng.traineddata.gz: tessdata (4.0.0_best_int) aus dem npm-Paket
+@tesseract.js-data/eng 1.0.0 – Apache License 2.0 (tesseract-ocr/tessdata), Paket MIT
+
+Enthält regenerator-runtime (MIT, Facebook, Inc.).

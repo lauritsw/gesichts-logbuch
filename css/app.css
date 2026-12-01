@@ -478,3 +478,27 @@ textarea.input { min-height: 140px; resize: vertical; line-height: 1.4; }
 .type-row .ticon { flex: none; margin-top: 1px; }
 .lg-pimple { border: 2px solid #e2392b; }
 .lg-mark { border: 2px dashed #ff5a4e; }
+
+/* Version 3.1: Text per Foto, Produktsuche */
+.photo-btn { position: relative; overflow: hidden; display: inline-flex; align-items: center; justify-content: center; }
+.photo-btn input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; font-size: 0; }
+.ocr-row { display: flex; gap: 8px; margin: 2px 0 6px; flex-wrap: wrap; }
+.ocr-row .btn { flex: 1 1 auto; }
+.ocr-status { display: flex; align-items: center; gap: 8px; }
+.ocr-photo { position: relative; border-radius: 12px; overflow: hidden; background: var(--seg-bg); margin: 6px 0 10px; }
+.ocr-photo img { display: block; width: 100%; height: auto; }
+.ocr-box { position: absolute; border: 1px solid rgba(0,0,0,.35); border-radius: 2px; }
+.ocr-box.on { background: rgba(255,214,10,.35); border-color: #111; }
+.ocr-lines { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+.ocr-line { display: flex; gap: 10px; align-items: flex-start; text-align: left; padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--ink); font-size: 14px; line-height: 1.35; }
+.ocr-line .ck { flex: none; width: 18px; height: 18px; border: 2px solid var(--ink-2); border-radius: 5px; margin-top: 1px; }
+.ocr-line.on { border-color: var(--ink); }
+.ocr-line.on .ck { background: var(--ink); border-color: var(--ink); box-shadow: inset 0 0 0 3px var(--card); }
+.ocr-result { font-size: 14px; line-height: 1.45; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--seg-bg); }
+.ocr-actions { display: flex; gap: 8px; margin-top: 10px; }
+.ocr-actions > * { flex: 1; }
+.ps-photo { margin: 10px 0 6px; }
+.ps-cands .chips { margin-bottom: 8px; }
+.ps-list { display: flex; flex-direction: column; gap: 8px; }
+.ps-item { display: flex; gap: 12px; align-items: center; text-align: left; padding: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--ink); }
+.ps-item img, .ps-noimg { width: 52px; height: 52px; object-fit: contain; border-radius: 8px; background: var(--seg-bg); flex: none; }
