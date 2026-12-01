@@ -8,6 +8,8 @@ Version 2: Gesichtskarte aus allen Winkeln, Belichtungsausgleich, Rötung (Grund
 
 2.2: Fotos aus dem Videobild in voller Sensorgröße 3024×4032 (12 MP). Safari auf dem iPhone liefert echte Fotos nur in 1440×1920, jede größere Fotogröße schlägt fehl. Neuer Karten-Editor: Symbole aus der Leiste auf die Karte ziehen, Lupe beim Ziehen, Markierungen gedrückt halten zum Verschieben, Zoom nur auf der Karte, Erklärung der Pickel-Arten (MSD Manual, AAD), Pickelmale rot/braun selbst markieren.
 
+2.2.1: Markieren nur noch als Pickel, Pickelmal rot oder Pickelmal braun (ohne Pickel-Arten). Kamera nimmt immer das Größte, was das Handy anbietet: Video in Höchstgröße; bietet die Kamera größere echte Fotos an (z. B. 48 MP), wird das zuerst probiert – scheitert es oder stürzt die Seite dabei ab, merkt sich die App das bis zum nächsten iOS-Update und nimmt das Videobild.
+
 ## Ordner
 
 | Pfad | Inhalt |

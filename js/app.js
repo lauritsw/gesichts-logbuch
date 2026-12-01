@@ -18,7 +18,7 @@ import { buildBackup, shareOrDownload, restoreBackup } from './backup.js';
 import { APP_VERSION } from './version.js';
 import { classifyFeeling, firstUse, SOURCES } from './knowledge.js';
 import { MAP_VERSION, ZONE_LABELS, GRID } from './facemap.js';
-import { MARK_ITEMS, PIMPLE_ITEMS, TYPE_SOURCES, itemFor, itemIcon, markerClass } from './types.js';
+import { MARK_ITEMS, TYPE_SOURCES, itemFor, itemIcon, markerClass } from './types.js';
 
 const state = {
   tab: 'heute',
@@ -746,14 +746,14 @@ actions['map-edit'] = async (el) => {
   });
 };
 
-// Erklärung der Arten (aus der Leiste antippen oder „?“)
+// Erklärung (aus der Leiste antippen oder „?“)
 function openTypeInfo(item) {
   const list = item ? [item, ...MARK_ITEMS.filter((x) => x !== item)] : MARK_ITEMS;
   openSheet(`
-    <div class="sheet-head"><h2>${item ? esc(item.kind === 'mal' ? `Pickelmal (${item.markColor})` : item.type) : 'Was ist was?'}</h2><button class="linkbtn" data-action="sheet-close">Fertig</button></div>
+    <div class="sheet-head"><h2>${item ? esc(item.title) : 'Markieren'}</h2><button class="linkbtn" data-action="sheet-close">Fertig</button></div>
     <p class="hint">${item ? 'Zum Markieren das Symbol aus der Leiste auf die Karte ziehen.' : 'Symbol aus der Leiste auf die Karte ziehen. Markierung gedrückt halten = verschieben, antippen = ändern.'}</p>
-    <div class="type-list">${list.map((it, i) => `<div class="type-row${item && i === 0 ? ' on' : ''}">${itemIcon(it, 36)}<div><strong>${esc(it.kind === 'mal' ? `Pickelmal ${it.markColor}` : it.type)}</strong><div class="small">${esc(it.text)}</div></div></div>`).join('')}</div>
-    <p class="hint small">Quellen: ${TYPE_SOURCES.map((x) => `<a href="${x.url}" target="_blank" rel="noopener">${esc(x.title)}</a>`).join(', ')}</p>`, { full: true });
+    <div class="type-list">${list.map((it, i) => `<div class="type-row${item && i === 0 ? ' on' : ''}">${itemIcon(it, 36)}<div><strong>${esc(it.title)}</strong><div class="small">${esc(it.text)}</div></div></div>`).join('')}</div>
+    <p class="hint small">Quelle zu Pickelmalen: ${TYPE_SOURCES.map((x) => `<a href="${x.url}" target="_blank" rel="noopener">${esc(x.title)}</a>`).join(', ')}</p>`, { full: true });
 }
 
 function openPimpleSheet(p, { date = state.date, onDone = null } = {}) {
@@ -773,13 +773,13 @@ function openPimpleSheet(p, { date = state.date, onDone = null } = {}) {
     const n = dayDiff(p.firstDate, d);
     info = `Selbst markiert ${n === 0 ? 'heute' : `vor ${n} Tag${n === 1 ? '' : 'en'}`}${p.fadedDate ? `, verblasst am ${fmtDayShort(p.fadedDate)}` : ''}`;
   }
-  const choices = isMal ? MARK_ITEMS.filter((x) => x.kind === 'mal') : PIMPLE_ITEMS;
+  const choices = isMal ? MARK_ITEMS.filter((x) => x.kind === 'mal') : [];
   const cur = itemFor(p);
   const el = openSheet(`
     <div class="sheet-head"><h2>${isMal ? 'Pickelmal' : active ? 'Pickel' : 'Pickelmal'}</h2><button class="linkbtn" data-action="sheet-close">Fertig</button></div>
     <p class="hint">${esc(ZONE_LABELS[p.zone] || '')} · ${esc(info)}</p>
-    <h3>${isMal ? 'Farbe' : 'Art'}</h3>
-    <div class="type-list pick">${choices.map((it) => `<button class="type-row${it === cur ? ' on' : ''}" data-pt="${it.key}">${itemIcon(it, 32)}<div><strong>${esc(it.kind === 'mal' ? it.short : it.type)}</strong><div class="small">${esc(it.text)}</div></div></button>`).join('')}</div>
+    ${choices.length ? `<h3>Farbe</h3>
+    <div class="type-list pick">${choices.map((it) => `<button class="type-row${it === cur ? ' on' : ''}" data-pt="${it.key}">${itemIcon(it, 32)}<div><strong>${esc(it.title)}</strong><div class="small">${esc(it.text)}</div></div></button>`).join('')}</div>` : ''}
     <p class="hint small">Verschieben: auf der Karte gedrückt halten und ziehen.</p>
     <div class="stack" style="margin-top:12px">
       ${isMal
@@ -795,7 +795,7 @@ function openPimpleSheet(p, { date = state.date, onDone = null } = {}) {
     const c = e.target.closest('[data-pt]');
     if (c) {
       const it = MARK_ITEMS.find((x) => x.key === c.dataset.pt);
-      if (isMal) { p.markColor = it.markColor; p.markType = it.markColor; } else p.type = it.type;
+      if (isMal) { p.markColor = it.markColor; p.markType = it.markColor; }
       el.querySelectorAll('[data-pt]').forEach((b) => b.classList.toggle('on', b === c));
       await db.put('pimples', p);
       done();
@@ -994,8 +994,6 @@ VIEWS.auswertung = async () => {
       <div class="reason">${P.before != null ? `vorher im Schnitt ${fmtNum(P.before)} pro Woche` : 'Vergleich ab der zweiten Woche'}</div></div>`;
     if (P.heal) h += `<div class="res-row"><div class="res-main"><span>Abheildauer</span>${statusBadge(P.heal.status)}</div>
       <div>im Schnitt ${fmtNum(P.heal.mean)} Tage</div><div class="reason">wahrscheinlich ${fmtNum(P.heal.lo)}–${fmtNum(P.heal.hi)} Tage · ${P.heal.n} abgeheilte Pickel</div></div>`;
-    const types = Object.entries(P.types).sort((a, b) => b[1] - a[1]);
-    h += `<div class="res-row"><div class="res-main"><span>Arten</span></div><div class="reason">${types.map(([t, n]) => `${esc(t)} ${fmtNum(n / P.total * 100, 0)} %`).join(' · ')}</div></div>`;
     const zs = Object.entries(P.zones).sort((a, b) => b[1] - a[1]);
     if (zs.length) h += `<div class="res-row"><div class="res-main"><span>Wo am häufigsten</span></div><div class="reason">${zs.map(([z, n]) => `${esc(ZONE_LABELS[z])} ${n}`).join(' · ')}</div></div>`;
   }

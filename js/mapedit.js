@@ -122,7 +122,7 @@ export async function openMapEditor(opts) {
     <div class="me-bar">
       <button class="btn small" data-me="close">Fertig</button>
       <div class="grow me-title">${esc(fmtDay(date))} · ${slot === 'morgen' ? 'Morgens' : 'Abends'}</div>
-      <button class="btn small" data-me="help" aria-label="Arten erklärt">?</button>
+      <button class="btn small" data-me="help" aria-label="Erklärung">?</button>
     </div>
     <div class="me-view">
       <div class="me-content">
@@ -132,7 +132,7 @@ export async function openMapEditor(opts) {
       <div class="me-zoomhint">Mit zwei Fingern zoomen</div>
     </div>
     <div class="me-tip">Ziehen = markieren · Tippen = Erklärung · Markierung gedrückt halten = verschieben</div>
-    <div class="me-palette">${MARK_ITEMS.map((it) => `<div class="me-item" data-key="${it.key}">${itemIcon(it, 30)}<span>${esc(it.short)}</span></div>`).join('')}</div>
+    <div class="me-palette">${MARK_ITEMS.map((it) => `<div class="me-item" data-key="${it.key}">${itemIcon(it, 34)}<span>${esc(it.short)}</span></div>`).join('')}</div>
     <div class="me-loupe" hidden><div class="lp-inner"><img src="${mapUrl}" alt="" draggable="false"><svg viewBox="0 0 100 100" preserveAspectRatio="none"></svg></div><div class="lp-cross"></div></div>
     <div class="me-ghost" hidden></div>`;
   document.body.appendChild(root);
@@ -227,7 +227,7 @@ export async function openMapEditor(opts) {
     const base = { id: uid(), u: round4(u), v: round4(v), zone, firstDate: date, firstSlot: slot, fadedDate: null, marks: {}, createdAt: Date.now() };
     const rec = it.kind === 'mal'
       ? { ...base, kind: 'mal', type: 'Pickelmal', markColor: it.markColor, markType: it.markColor, healedDate: date }
-      : { ...base, kind: 'pickel', type: it.type, healedDate: null, markType: null };
+      : { ...base, kind: 'pickel', type: null, healedDate: null, markType: null };
     await db.put('pimples', rec);
     toast(`${it.short} markiert`);
     await reload();

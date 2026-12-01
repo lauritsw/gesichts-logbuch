@@ -4,9 +4,12 @@
 //
 // Auflösung: Safari lehnt bei takePhoto() jede Fotogröße über dem Videobild ab
 // (Kameratest iPhone 13, iOS 18.7: „setMaxPhotoDimensions failed“ / „Internal error“),
-// das Video selbst läuft aber mit 3024×4032 (12 MP). Darum läuft das Video in voller
-// Größe; als Foto wird das Videobild in voller Auflösung gespeichert. Die
+// das Video selbst läuft aber mit 3024×4032 (12 MP). Darum läuft das Video so groß, wie
+// die Kamera kann; als Foto wird das Videobild in voller Auflösung gespeichert. Die
 // Gesichtserkennung bekommt eine verkleinerte Kopie.
+// Bietet eine Kamera echte Fotos größer als das Video an (z. B. 48 MP), wird das zuerst
+// probiert. Scheitert es (Fehler, kein Gewinn, oder die Seite stürzt dabei ab), merkt sich
+// die App das für dieses Gerät und diese iOS-Version und nimmt wieder das Videobild.
 
 import { FaceLandmarker, FilesetResolver } from '../vendor/mediapipe/vision_bundle.js';
 import { DISTANCE_OPTIONS } from './settings.js';
@@ -25,6 +28,10 @@ const SIDE_YAW = 35;        // Drehung für Seitenfotos in Grad (erlaubt etwa 26
 const VERT_PITCH = 18;      // Neigung für Fotos von unten/oben in Grad
 
 const FRAME_MIN_PX = 6e6;   // ab dieser Videogröße wird das Videobild als Foto genommen
+const VIDEO_MAX_PX = 5e7;   // größer wird das Video nie angefragt
+const VIDEO_MIN_FPS = 15;   // wird das Video in voller Größe ruckeliger, zurück zur Startgröße
+const BIG_GAIN = 1.15;      // echtes Foto nur, wenn es mindestens so viel größer ist als das Videobild
+const BIG_MAX_FAILS = 2;    // nach so vielen Fehlversuchen wird es auf diesem Gerät nicht mehr probiert
 const DETECT_SIDE = 960;    // Kantenlänge der Kopie für die Gesichtserkennung
 const SHARP_RETRY = 0.5;    // Foto unschärfer als die Hälfte des Üblichen → einmal neu
 const LIGHT_BELOW = 95;     // Gesicht dunkler → Bildschirm wird hell (Frontkamera)
@@ -265,6 +272,31 @@ async function runCapture(opts, resolve) {
   let lightOn = false, lastShot = null, starting = false, lastLm = null;
   let sharpHist = {};
   kvGet('sharpHist', {}).then((h) => { sharpHist = h || {}; }).catch(() => {});
+  // Großes Kamerafoto: je Kamera merken, ob es auf diesem Gerät (und dieser iOS-Version) klappt
+  let photoMax = null, bigPhoto = {};
+  const bigReady = kvGet('bigPhoto', {}).then((b) => {
+    bigPhoto = b || {};
+    let changed = false;
+    for (const k of Object.keys(bigPhoto)) {
+      const e = bigPhoto[k];
+      if (e.ua !== navigator.userAgent) { delete bigPhoto[k]; changed = true; }           // nach Update neu probieren
+      else if (e.state === 'trying') { e.state = 'fail'; e.crashed = true; changed = true; } // letzter Versuch nicht zu Ende
+    }
+    if (changed) kvSet('bigPhoto', bigPhoto).catch(() => {});
+  }).catch(() => {});
+  function bigUsable() {
+    if (!imageCapture || !photoMax) return false;
+    const e = bigPhoto[facing];
+    return !e || e.state === 'ok' || (e.state !== 'fail' && (e.fails || 0) < BIG_MAX_FAILS);
+  }
+  async function markBig(state, dims) {
+    const e = bigPhoto[facing] && bigPhoto[facing].ua === navigator.userAgent ? bigPhoto[facing] : { ua: navigator.userAgent, fails: 0 };
+    if (state === 'error') { e.fails = (e.fails || 0) + 1; e.state = e.fails >= BIG_MAX_FAILS ? 'fail' : 'open'; }
+    else e.state = state;
+    if (dims) { e.w = dims[0]; e.h = dims[1]; }
+    bigPhoto[facing] = e;
+    try { await kvSet('bigPhoto', bigPhoto); } catch {}
+  }
   // Zweite Gesichtserkennung für die fertigen Fotos (Zuschnitt, Schärfe)
   const imageLm = loadImageLandmarker().catch(() => null);
 
@@ -332,7 +364,7 @@ async function runCapture(opts, resolve) {
   async function startCamera() {
     starting = true;
     stream?.getTracks().forEach((t) => t.stop());
-    stream = null; track = null; imageCapture = null;
+    stream = null; track = null; imageCapture = null; photoMax = null;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: { ideal: facing }, width: { ideal: 4032 }, height: { ideal: 3024 } },
@@ -346,14 +378,18 @@ async function runCapture(opts, resolve) {
     }
     if (!running) { stream.getTracks().forEach((t) => t.stop()); starting = false; return false; }
     track = stream.getVideoTracks()[0];
-    // Falls Safari trotz Wunsch klein startet: wie im Kameratest nachträglich auf die volle Größe stellen
+    // Video auf das Größte stellen, was die Kamera angibt (wie im Kameratest; iPhone 13: 3024×4032).
+    // Läuft es dann deutlich ruckeliger, zurück zur Startgröße.
     try {
       const st = track.getSettings?.() || {}, cap = track.getCapabilities?.() || {};
-      if ((st.width || 0) * (st.height || 0) < FRAME_MIN_PX && (cap.width?.max || 0) * (cap.height?.max || 0) >= FRAME_MIN_PX) {
-        await Promise.race([
-          track.applyConstraints({ width: { ideal: cap.width.max }, height: { ideal: cap.height.max } }),
-          new Promise((_, rej) => setTimeout(() => rej(new Error('Zeitüberschreitung')), 4000)),
-        ]);
+      let mw = cap.width?.max || 0, mh = cap.height?.max || 0;
+      if (mw * mh > VIDEO_MAX_PX) { const k = Math.sqrt(VIDEO_MAX_PX / (mw * mh)); mw = Math.floor(mw * k); mh = Math.floor(mh * k); }
+      if (mw * mh > 1.05 * (st.width || 0) * (st.height || 0)) {
+        await withTimeout(track.applyConstraints({ width: { ideal: mw }, height: { ideal: mh }, frameRate: { ideal: 30 } }), 4000);
+        const st2 = track.getSettings?.() || {};
+        if (st2.frameRate && st2.frameRate < VIDEO_MIN_FPS && st.width && st.height) {
+          await withTimeout(track.applyConstraints({ width: { ideal: st.width }, height: { ideal: st.height } }), 4000);
+        }
       }
     } catch (e) { console.warn('Videogröße', e); }
     if (!running) { stream.getTracks().forEach((t) => t.stop()); starting = false; return false; }
@@ -365,6 +401,17 @@ async function runCapture(opts, resolve) {
     if (typeof ImageCapture !== 'undefined') {
       try { imageCapture = new ImageCapture(track); } catch (e) { console.warn('ImageCapture', e); }
     }
+    // Bietet die Kamera echte Fotos deutlich größer als das Video an?
+    if (imageCapture?.getPhotoCapabilities) {
+      try {
+        const pc = await withTimeout(imageCapture.getPhotoCapabilities(), 3000);
+        const w = pc?.imageWidth?.max || 0, h = pc?.imageHeight?.max || 0;
+        const vs = track.getSettings?.() || {};
+        const vpx = (video.videoWidth || vs.width || 0) * (video.videoHeight || vs.height || 0);
+        if (vpx && w * h > BIG_GAIN * vpx) photoMax = { w, h };
+      } catch (e) { console.warn('Fotogrößen', e); }
+    }
+    await bigReady;
     starting = false;
     return true;
   }
@@ -464,7 +511,7 @@ async function runCapture(opts, resolve) {
       `Kippen   ${f(pose.roll)}°   Licht ${img.brightness.toFixed(0)}\n` +
       `Schärfe  ${img.sharpness.toFixed(0)}   ${stable ? 'ruhig' : 'bewegt'}\n` +
       `Modell   ${modelInfo.delegate || '–'}  Video ${video.videoWidth}×${video.videoHeight}\n` +
-      `Foto     ${frameMode() ? `Videobild ${video.videoWidth}×${video.videoHeight}` : imageCapture ? 'Kamerafoto' : 'Videobild'}` +
+      `Foto     ${bigUsable() ? `Kamerafoto bis ${photoMax.w}×${photoMax.h}, sonst ` : ''}${frameMode() ? `Videobild ${video.videoWidth}×${video.videoHeight}` : imageCapture ? 'Kamerafoto' : 'Videobild'}` +
       `${lightOn ? '   Licht an' : ''}` +
       (lastShot ? `\nLetztes  ${lastShot.w}×${lastShot.h}, Schärfe ${Math.round(lastShot.sharp)}${lastShot.ref ? ` (üblich ${Math.round(lastShot.ref)})` : ''}` : '');
   }
@@ -540,19 +587,51 @@ async function runCapture(opts, resolve) {
     if (p >= 1) shoot(matched, lastPose, false);
   }
 
-  // Videobild in voller Auflösung als Leinwand (kein Umweg über JPEG)
+  // Videobild in voller Auflösung als Leinwand (kein Umweg über JPEG).
+  // Ist die Leinwand für den Browser zu groß, bleibt sie leer → null.
   function grabFrameCanvas() {
     const c = document.createElement('canvas');
     c.width = video.videoWidth; c.height = video.videoHeight;
-    c.getContext('2d').drawImage(video, 0, 0);
-    return c;
+    const g = c.getContext('2d');
+    if (g && c.width && c.height) {
+      g.drawImage(video, 0, 0);
+      if (g.getImageData(c.width >> 1, c.height >> 1, 1, 1).data[3] > 0) return c;
+    }
+    c.width = 0; c.height = 0;
+    return null;
   }
 
   async function capturePhoto() {
-    if (!frameMode() && imageCapture) {
+    if (frameMode()) {
+      const c = grabFrameCanvas();
+      if (c) return { src: c, method: 'frame' };
+    }
+    if (imageCapture) {
       try { return { src: await imageCapture.takePhoto(), method: 'takePhoto' }; } catch (e) { console.warn('takePhoto', e); }
     }
-    return { src: grabFrameCanvas(), method: 'frame' };
+    const c = grabFrameCanvas();
+    if (c) return { src: c, method: 'frame' };
+    throw new Error('Kein Bild von der Kamera');
+  }
+
+  // Echtes Foto in der größten angebotenen Größe; null, wenn es nicht klappt oder nicht größer ist
+  async function takeBigPhoto(hint) {
+    const videoPx = video.videoWidth * video.videoHeight;
+    await markBig('trying');
+    let proc;
+    try {
+      const blob = await withTimeout(imageCapture.takePhoto({ imageWidth: photoMax.w, imageHeight: photoMax.h }), 10000);
+      if (video.paused) video.play().catch(() => {});
+      proc = await processPhoto(blob, await imageLm, hint);
+    } catch (e) {
+      console.warn('großes Foto', e);
+      if (video.paused) video.play().catch(() => {});
+      await markBig('error');
+      return null;
+    }
+    if (proc.full[0] * proc.full[1] < BIG_GAIN * videoPx) { await markBig('fail', proc.full); return null; } // kein Gewinn
+    await markBig('ok', proc.full);
+    return proc;
   }
 
   async function takeAndProcess() {
@@ -560,6 +639,10 @@ async function runCapture(opts, resolve) {
     flash.classList.add('on');
     setTimeout(() => flash.classList.remove('on'), 60);
     const hint = performance.now() - lastPoseAt < 600 ? lastLm : null;
+    if (bigUsable()) {
+      const proc = await takeBigPhoto(hint);
+      if (proc) return { method: 'takePhoto', proc };
+    }
     const r = await capturePhoto();
     if (video.paused) video.play().catch(() => {});
     const proc = await processPhoto(r.src, await imageLm, hint);
@@ -679,6 +762,10 @@ async function runCapture(opts, resolve) {
   }
 
   raf = requestAnimationFrame(loop);
+}
+
+function withTimeout(p, ms) {
+  return Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('Zeitüberschreitung')), ms))]);
 }
 
 function median(arr) {

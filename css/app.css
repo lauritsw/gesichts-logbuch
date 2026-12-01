@@ -413,6 +413,7 @@ textarea.input { min-height: 140px; resize: vertical; line-height: 1.4; }
 
 /* Markierungen auf der Gesichtskarte (Farbe nach Art, gestrichelt = Pickelmal) */
 .mkr { fill: none; stroke-width: 2.2px; vector-effect: non-scaling-stroke; }
+.mkr.g-pickel { stroke: #e2392b; }
 .mkr.g-mitesser { stroke: #1d1d1f; }
 .mkr.g-entzuendet { stroke: #e2392b; }
 .mkr.g-tief { stroke: #8e1f17; stroke-width: 3px; }
@@ -440,8 +441,9 @@ textarea.input { min-height: 140px; resize: vertical; line-height: 1.4; }
   font-size: 13px; padding: 5px 11px; border-radius: 999px; pointer-events: none; white-space: nowrap; }
 .me-tip { font-size: 12.5px; color: var(--ink-2); text-align: center; padding: 8px 12px 2px; }
 .me-palette { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 6px 12px 10px; touch-action: none; }
-.me-item { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 12px;
-  background: var(--card); font-size: 13px; font-weight: 600; -webkit-touch-callout: none; min-height: 44px; }
+.me-item { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 8px 6px;
+  border: 1px solid var(--line); border-radius: 14px; background: var(--card); font-size: 13.5px; font-weight: 600; text-align: center;
+  -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; min-height: 72px; }
 .me-item span { line-height: 1.15; }
 .me-item .ticon { flex: none; }
 .me-item.pressed { background: var(--accent-soft); border-color: var(--ink); }

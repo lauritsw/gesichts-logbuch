@@ -2,7 +2,7 @@
 // Bei jedem Update VERSION erhöhen (gleich wie in js/version.js).
 // Fotos und Einträge liegen in IndexedDB und werden hier nie angefasst.
 
-const VERSION = '2.2.0';
+const VERSION = '2.2.1';
 const CACHE = `gl-app-${VERSION}`;
 
 const ASSETS = [

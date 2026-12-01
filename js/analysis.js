@@ -632,8 +632,6 @@ export async function computeReport() {
   const spanDays = firstDates.length ? dayDiff(firstDates[0], today) : 0;
   const weeksBefore = Math.floor((spanDays - 7) / 7);
   const before = weeksBefore >= 1 ? live.filter((p) => { const d = dayDiff(p.firstDate, today); return d >= 7 && d < 7 + weeksBefore * 7; }).length / weeksBefore : null;
-  const types = {};
-  for (const p of live) types[p.type || 'Weiß nicht'] = (types[p.type || 'Weiß nicht'] || 0) + 1;
   const zonesCount = {};
   for (const p of live) if (p.zone) zonesCount[p.zone] = (zonesCount[p.zone] || 0) + 1;
 
@@ -666,7 +664,7 @@ export async function computeReport() {
       fade: fade.length ? { ...meanCI(fade), status: fade.length >= 8 && spanDays >= 28 ? 'belastbar' : 'Tendenz' } : null,
       marks: [...live, ...ownMarks].filter((p) => p.healedDate && p.markType && p.markType !== 'kein Mal' && !p.fadedDate).reduce((o, p) => { o[p.markType] = (o[p.markType] || 0) + 1; return o; }, {}),
       ownMarks: ownMarks.length,
-      types, zones: zonesCount,
+      zones: zonesCount,
     },
     events, rosacea,
   };
