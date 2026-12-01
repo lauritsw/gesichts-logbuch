@@ -6,6 +6,8 @@ Version 2: Gesichtskarte aus allen Winkeln, Belichtungsausgleich, Rötung (Grund
 
 2.1: Fotos in voller Kameraauflösung (Safari liefert ohne Größenangabe nur die kleinste Fotogröße), Zuschnitt aufs Gesicht, Schärfe- und Bewegungsprüfung am fertigen Foto, Bildschirmlicht im Dunkeln, wahlweise Rückkamera, Gesichtskarte 1024 statt 640 Bildpunkte, Foto-Vergrößerung. Neu: Pickel nach Reizung (starke Wirkstoffe, Rasur) – zeigt die Haut Reizzeichen, werden neue Pickel der Reizung zugeordnet statt der übrigen Pflege.
 
+2.2: Fotos aus dem Videobild in voller Sensorgröße 3024×4032 (12 MP). Safari auf dem iPhone liefert echte Fotos nur in 1440×1920, jede größere Fotogröße schlägt fehl. Neuer Karten-Editor: Symbole aus der Leiste auf die Karte ziehen, Lupe beim Ziehen, Markierungen gedrückt halten zum Verschieben, Zoom nur auf der Karte, Erklärung der Pickel-Arten (MSD Manual, AAD), Pickelmale rot/braun selbst markieren.
+
 ## Ordner
 
 | Pfad | Inhalt |

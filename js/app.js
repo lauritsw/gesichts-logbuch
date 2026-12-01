@@ -17,7 +17,8 @@ import {
 import { buildBackup, shareOrDownload, restoreBackup } from './backup.js';
 import { APP_VERSION } from './version.js';
 import { classifyFeeling, firstUse, SOURCES } from './knowledge.js';
-import { MAP_VERSION, ZONE_LABELS, PIMPLE_TYPES, GRID } from './facemap.js';
+import { MAP_VERSION, ZONE_LABELS, GRID } from './facemap.js';
+import { MARK_ITEMS, PIMPLE_ITEMS, TYPE_SOURCES, itemFor, itemIcon, markerClass } from './types.js';
 
 const state = {
   tab: 'heute',
@@ -673,10 +674,11 @@ function cellsPath(cells) {
 }
 
 function mapFigure(src, { active = [], marks = [], areas = [], tapSid = null, overlay = null } = {}) {
-  const pim = active.map((p) => `<circle cx="${(p.u * 100).toFixed(2)}" cy="${(p.v * 100).toFixed(2)}" r="2.2" class="pm-o"/><circle cx="${(p.u * 100).toFixed(2)}" cy="${(p.v * 100).toFixed(2)}" r="2.2" class="pm"/>`).join('');
-  const mk = marks.map((p) => `<circle cx="${(p.u * 100).toFixed(2)}" cy="${(p.v * 100).toFixed(2)}" r="2.2" class="mk ${esc(p.markType || '')}"/>`).join('');
+  const circ = (p, dashed) => `<circle cx="${(p.u * 100).toFixed(2)}" cy="${(p.v * 100).toFixed(2)}" r="2" class="${markerClass(p)}${dashed ? ' dashed' : ''}"/>`;
+  const pim = active.map((p) => circ(p, false)).join('');
+  const mk = marks.map((p) => circ(p, true)).join('');
   const ar = areas.length ? `<path class="area" d="${cellsPath(areas.flatMap((a) => a.cells))}"/>` : '';
-  return `<div class="map-wrap" ${tapSid ? `data-action="map-tap" data-sid="${tapSid}"` : ''}>
+  return `<div class="map-wrap" ${tapSid ? `data-action="map-edit" data-sid="${tapSid}"` : ''}>
     <img src="${src}" alt="Gesichtskarte">${overlay ? `<img class="heat" src="${overlay}" alt="">` : ''}
     <svg viewBox="0 0 100 100" preserveAspectRatio="none">${ar}${mk}${pim}</svg></div>`;
 }
@@ -720,7 +722,7 @@ async function mapCardHtml(date, slot, photos, ctx) {
   return `<section class="card">${head}
     ${mapFigure(blobUrl(map.blob), { active, marks, areas, tapSid: s })}
     <div class="map-legend"><span><i class="lg-pimple"></i>Pickel ${active.length}</span><span><i class="lg-mark"></i>Pickelmale ${marks.length}</span></div>
-    <p class="hint small">Stelle antippen = neuen Pickel markieren. Kreis antippen = bearbeiten.</p>
+    <p class="hint small">Karte antippen: vergrößern und Pickel oder Pickelmale markieren.</p>
     ${miss}${status}
     <button class="btn block small" data-action="map-view" data-sid="${s}">Groß ansehen und Verlauf</button>
   </section>`;
@@ -729,49 +731,34 @@ async function mapCardHtml(date, slot, photos, ctx) {
 actions['map-retry'] = (el) => { kickMap(el.dataset.sid, { force: true }); render(); };
 actions['map-view'] = (el) => openMapViewer(el.dataset.sid);
 
-actions['map-tap'] = async (el, e) => {
-  const r = el.getBoundingClientRect();
-  const u = (e.clientX - r.left) / r.width, v = (e.clientY - r.top) / r.height;
-  if (u < 0 || u > 1 || v < 0 || v > 1) return;
-  const an = await import('./analysis.js');
-  const { active, marks } = an.pimplesAt(await db.getAll('pimples'), state.date);
-  const near = [...active, ...marks].map((p) => ({ p, d: Math.hypot(p.u - u, p.v - v) })).sort((a, b) => a.d - b.d)[0];
-  if (near && near.d < 0.03) { openPimpleSheet(near.p); return; }
-  const zone = an.zoneAt(u, v);
-  if (!zone) { toast('Dort ist keine Haut auf der Karte'); return; }
-  openNewPimpleSheet(u, v, zone);
+actions['map-edit'] = async (el) => {
+  const sidv = el.dataset.sid;
+  const map = await db.get('maps', sidv);
+  if (!map?.blob) return;
+  const [an, me] = await Promise.all([import('./analysis.js'), import('./mapedit.js')]);
+  const url = URL.createObjectURL(map.blob);
+  await me.openMapEditor({
+    sid: sidv, date: map.date, slot: map.slot, mapUrl: url,
+    zoneAt: an.zoneAt, pimplesAt: an.pimplesAt,
+    onEdit: (p, refresh) => openPimpleSheet(p, { date: map.date, onDone: refresh }),
+    onInfo: (item) => openTypeInfo(item),
+    onClose: () => { URL.revokeObjectURL(url); render(); },
+  });
 };
 
-function openNewPimpleSheet(u, v, zone) {
-  let type = null;
-  const el = openSheet(`
-    <div class="sheet-head"><h2>Neuer Pickel</h2><button class="linkbtn" data-action="sheet-close">Abbrechen</button></div>
-    <p class="hint">${esc(ZONE_LABELS[zone])} · ${esc(fmtDay(state.date))}</p>
-    <h3>Art (optional)</h3>
-    <div class="chips">${PIMPLE_TYPES.map((t) => `<button class="chip" data-pt="${esc(t)}">${esc(t)}</button>`).join('')}</div>
-    <button class="btn primary block" data-pp="save" style="margin-top:18px">Markieren</button>`);
-  el.addEventListener('click', async (e) => {
-    const c = e.target.closest('[data-pt]');
-    if (c) {
-      type = type === c.dataset.pt ? null : c.dataset.pt;
-      el.querySelectorAll('[data-pt]').forEach((b) => b.classList.toggle('on', b.dataset.pt === type));
-      return;
-    }
-    if (e.target.closest('[data-pp="save"]')) {
-      await db.put('pimples', {
-        id: uid(), u: Math.round(u * 10000) / 10000, v: Math.round(v * 10000) / 10000, zone,
-        type: type || 'Weiß nicht', firstDate: state.date, firstSlot: state.slot,
-        healedDate: null, markType: null, fadedDate: null, marks: {}, createdAt: Date.now(),
-      });
-      closeSheet();
-      toast('Pickel markiert');
-      render();
-    }
-  });
+// Erklärung der Arten (aus der Leiste antippen oder „?“)
+function openTypeInfo(item) {
+  const list = item ? [item, ...MARK_ITEMS.filter((x) => x !== item)] : MARK_ITEMS;
+  openSheet(`
+    <div class="sheet-head"><h2>${item ? esc(item.kind === 'mal' ? `Pickelmal (${item.markColor})` : item.type) : 'Was ist was?'}</h2><button class="linkbtn" data-action="sheet-close">Fertig</button></div>
+    <p class="hint">${item ? 'Zum Markieren das Symbol aus der Leiste auf die Karte ziehen.' : 'Symbol aus der Leiste auf die Karte ziehen. Markierung gedrückt halten = verschieben, antippen = ändern.'}</p>
+    <div class="type-list">${list.map((it, i) => `<div class="type-row${item && i === 0 ? ' on' : ''}">${itemIcon(it, 36)}<div><strong>${esc(it.kind === 'mal' ? `Pickelmal ${it.markColor}` : it.type)}</strong><div class="small">${esc(it.text)}</div></div></div>`).join('')}</div>
+    <p class="hint small">Quellen: ${TYPE_SOURCES.map((x) => `<a href="${x.url}" target="_blank" rel="noopener">${esc(x.title)}</a>`).join(', ')}</p>`, { full: true });
 }
 
-function openPimpleSheet(p) {
-  const d = state.date;
+function openPimpleSheet(p, { date = state.date, onDone = null } = {}) {
+  const d = date;
+  const isMal = p.kind === 'mal';
   const active = !p.healedDate || p.healedDate > d;
   let info;
   if (active) {
@@ -782,24 +769,36 @@ function openPimpleSheet(p) {
     info = `Abgeheilt am ${fmtDayShort(p.healedDate)} nach ${n} Tag${n === 1 ? '' : 'en'}`;
     if (p.markType && p.markType !== 'kein Mal') info += ` · Pickelmal: ${p.markType}${p.fadedDate ? `, verblasst am ${fmtDayShort(p.fadedDate)}` : ''}`;
   }
+  if (isMal) {
+    const n = dayDiff(p.firstDate, d);
+    info = `Selbst markiert ${n === 0 ? 'heute' : `vor ${n} Tag${n === 1 ? '' : 'en'}`}${p.fadedDate ? `, verblasst am ${fmtDayShort(p.fadedDate)}` : ''}`;
+  }
+  const choices = isMal ? MARK_ITEMS.filter((x) => x.kind === 'mal') : PIMPLE_ITEMS;
+  const cur = itemFor(p);
   const el = openSheet(`
-    <div class="sheet-head"><h2>${active ? 'Pickel' : 'Pickelmal'}</h2><button class="linkbtn" data-action="sheet-close">Fertig</button></div>
+    <div class="sheet-head"><h2>${isMal ? 'Pickelmal' : active ? 'Pickel' : 'Pickelmal'}</h2><button class="linkbtn" data-action="sheet-close">Fertig</button></div>
     <p class="hint">${esc(ZONE_LABELS[p.zone] || '')} · ${esc(info)}</p>
-    <h3>Art</h3>
-    <div class="chips">${PIMPLE_TYPES.map((t) => `<button class="chip ${p.type === t ? 'on' : ''}" data-pt="${esc(t)}">${esc(t)}</button>`).join('')}</div>
-    <div class="stack" style="margin-top:18px">
-      ${active
-        ? `<button class="btn primary block" data-pp="healed">Abgeheilt (${esc(fmtDay(d))})</button>`
-        : `<button class="btn block" data-pp="unheal">Doch noch nicht abgeheilt</button>
+    <h3>${isMal ? 'Farbe' : 'Art'}</h3>
+    <div class="type-list pick">${choices.map((it) => `<button class="type-row${it === cur ? ' on' : ''}" data-pt="${it.key}">${itemIcon(it, 32)}<div><strong>${esc(it.kind === 'mal' ? it.short : it.type)}</strong><div class="small">${esc(it.text)}</div></div></button>`).join('')}</div>
+    <p class="hint small">Verschieben: auf der Karte gedrückt halten und ziehen.</p>
+    <div class="stack" style="margin-top:12px">
+      ${isMal
+        ? (!p.fadedDate ? `<button class="btn primary block" data-pp="faded">Mal ist verschwunden (${esc(fmtDay(d))})</button>` : `<button class="btn block" data-pp="unfade">Doch noch sichtbar</button>`)
+        : active
+          ? `<button class="btn primary block" data-pp="healed">Abgeheilt (${esc(fmtDay(d))})</button>`
+          : `<button class="btn block" data-pp="unheal">Doch noch nicht abgeheilt</button>
            ${p.markType && p.markType !== 'kein Mal' && !p.fadedDate ? `<button class="btn block" data-pp="faded">Mal ist verschwunden (${esc(fmtDay(d))})</button>` : ''}`}
       <button class="btn ghost block" data-pp="delete" style="color:var(--warm)">Löschen</button>
-    </div>`);
+    </div>`, { full: true });
+  const done = () => { onDone?.(); };
   el.addEventListener('click', async (e) => {
     const c = e.target.closest('[data-pt]');
     if (c) {
-      p.type = c.dataset.pt;
-      el.querySelectorAll('[data-pt]').forEach((b) => b.classList.toggle('on', b.dataset.pt === p.type));
+      const it = MARK_ITEMS.find((x) => x.key === c.dataset.pt);
+      if (isMal) { p.markColor = it.markColor; p.markType = it.markColor; } else p.type = it.type;
+      el.querySelectorAll('[data-pt]').forEach((b) => b.classList.toggle('on', b === c));
       await db.put('pimples', p);
+      done();
       return;
     }
     const b = e.target.closest('[data-pp]');
@@ -808,16 +807,19 @@ function openPimpleSheet(p) {
     if (act === 'healed') { p.healedDate = d < p.firstDate ? p.firstDate : d; p.marks = {}; p.markType = null; p.fadedDate = null; }
     if (act === 'unheal') { p.healedDate = null; p.marks = {}; p.markType = null; p.fadedDate = null; }
     if (act === 'faded') p.fadedDate = d;
+    if (act === 'unfade') p.fadedDate = null;
     if (act === 'delete') {
       if (!(await confirmDialog('Diesen Eintrag löschen?', { ok: 'Löschen', danger: true }))) return;
       await db.del('pimples', p.id);
       closeSheet();
+      done();
       render();
       return;
     }
     await db.put('pimples', p);
     closeSheet();
     if (act === 'healed') toast('Als abgeheilt markiert – das Pickelmal wird ab jetzt gemessen');
+    done();
     render();
   });
 }
@@ -868,7 +870,7 @@ async function openMapViewer(startSid) {
   v.className = 'mapview';
   v.innerHTML = `
     <div class="mv-bar"><button class="btn small" data-mv="close">Schließen</button><div class="grow mv-title"></div></div>
-    <div class="mv-fig"></div>
+    <div class="mv-fig zoomview"><div class="mv-zoom"></div></div>
     <div class="seg mv-layers">${[['pickel', 'Pickel'], ['roetung', 'Rötung'], ['haeufig', 'Häufigkeit']].map(([k, l]) =>
       `<button data-mv-layer="${k}" class="${k === layer ? 'on' : ''}">${l}</button>`).join('')}</div>
     <p class="hint mv-info"></p>
@@ -886,7 +888,7 @@ async function openMapViewer(startSid) {
     if (layer === 'pickel') {
       const { active, marks } = an.pimplesAt(pimples, m.date);
       fig = mapFigure(url, { active, marks });
-      info = `${active.length} Pickel und ${marks.length} Pickelmale an diesem Tag. Gestrichelt: Pickelmal (rot oder braun).`;
+      info = `${active.length} Pickel und ${marks.length} Pickelmale an diesem Tag. Gestrichelt: Pickelmal. Mit zwei Fingern zoomen, doppelt tippen = vergrößern.`;
     } else if (layer === 'roetung') {
       const delta = an.rednessDelta(all, m);
       if (!delta) {
@@ -898,14 +900,17 @@ async function openMapViewer(startSid) {
         info = `Rot = röter als dein Grundton, Blau = blasser.${areas.length ? ` ${areas.length} größere gerötete Fläche${areas.length > 1 ? 'n' : ''}.` : ''}`;
       }
     } else {
-      const recent = pimples.filter((p) => !p.deleted && p.firstDate <= m.date && dayDiff(p.firstDate, m.date) < 30);
+      const recent = pimples.filter((p) => !p.deleted && p.kind !== 'mal' && p.firstDate <= m.date && dayDiff(p.firstDate, m.date) < 30);
       fig = mapFigure(url, { overlay: densityURL(recent) });
       info = `${recent.length} Pickel in den 30 Tagen bis zu diesem Tag. Je kräftiger, desto häufiger.`;
     }
-    v.querySelector('.mv-fig').innerHTML = fig;
+    v.querySelector('.mv-zoom').innerHTML = fig;
     v.querySelector('.mv-info').textContent = info;
   };
-  const close = () => { if (url) URL.revokeObjectURL(url); v.remove(); document.body.classList.remove('no-scroll'); };
+  const me = await import('./mapedit.js');
+  me.blockPageZoom(true);
+  me.attachViewerZoom(v.querySelector('.mv-fig'), v.querySelector('.mv-zoom'));
+  const close = () => { if (url) URL.revokeObjectURL(url); v.remove(); document.body.classList.remove('no-scroll'); me.blockPageZoom(false); };
   v.addEventListener('click', (e) => {
     if (e.target.closest('[data-mv="close"]')) { close(); return; }
     const l = e.target.closest('[data-mv-layer]');
@@ -982,7 +987,7 @@ VIEWS.auswertung = async () => {
   // Pickel
   const P = rep.pimples;
   h += `<section class="card"><div class="card-head"><div class="card-title">Pickel</div><div class="card-sub">${P.total} markiert</div></div>`;
-  if (!P.total) h += `<p class="hint">Noch keine Pickel markiert. Auf der Gesichtskarte unter „Heute“ einfach die Stelle antippen.</p>`;
+  if (!P.total) h += `<p class="hint">Noch keine Pickel markiert. Unter „Heute“ die Gesichtskarte antippen und ein Symbol aus der Leiste auf die Stelle ziehen.</p>`;
   else {
     h += `<div class="res-row"><div class="res-main"><span>Gerade aktiv</span><span>${P.active}</span></div></div>`;
     h += `<div class="res-row"><div class="res-main"><span>Neu in den letzten 7 Tagen</span><span>${P.lastWeek}</span></div>

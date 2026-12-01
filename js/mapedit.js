@@ -1,0 +1,371 @@
+// Gesichtskarte bearbeiten: mit zwei Fingern zoomen (nur die Karte), Arten aus der
+// Leiste unten auf die Karte ziehen, Markierungen gedrückt halten und verschieben.
+// Beim Ziehen zeigt eine Lupe die Stelle unter dem Finger vergrößert.
+
+import * as db from './db.js';
+import { esc, uid, toast, fmtDay } from './util.js';
+import { MARK_ITEMS, itemFor, itemIcon, markerClass } from './types.js';
+
+const R_PX = 9;        // Markierung auf dem Bildschirm (Radius in Punkten)
+const HIT_PX = 24;     // so nah muss man eine Markierung treffen
+const LOUPE = 136;     // Durchmesser der Lupe
+const HOLD_MS = 260;   // gedrückt halten, um eine Markierung zu verschieben
+
+// ---------------------------------------------------------------------------
+// Zoomen und Verschieben (nur innerhalb des Kartenbereichs)
+// ---------------------------------------------------------------------------
+export function makeZoomPan(view, content, { min = 1, max = 6, onChange } = {}) {
+  let s = 1, tx = 0, ty = 0;
+  function clamp() {
+    const vw = view.clientWidth, vh = view.clientHeight;
+    const cw = content.offsetWidth * s, ch = content.offsetHeight * s;
+    tx = cw <= vw ? (vw - cw) / 2 : Math.min(0, Math.max(vw - cw, tx));
+    ty = ch <= vh ? (vh - ch) / 2 : Math.min(0, Math.max(vh - ch, ty));
+  }
+  function apply() {
+    clamp();
+    content.style.transform = `translate(${tx}px, ${ty}px) scale(${s})`;
+    onChange?.(s);
+  }
+  return {
+    get scale() { return s; },
+    apply,
+    zoomAt(newS, cx, cy) {
+      const r = view.getBoundingClientRect();
+      const px = cx - r.left, py = cy - r.top;
+      newS = Math.min(max, Math.max(min, newS));
+      const k = newS / s;
+      tx = px - (px - tx) * k;
+      ty = py - (py - ty) * k;
+      s = newS;
+      apply();
+    },
+    panBy(dx, dy) { tx += dx; ty += dy; apply(); },
+    reset() { s = 1; tx = 0; ty = 0; apply(); },
+  };
+}
+
+// Zwei-Finger-Zoom für eine reine Ansicht (ohne Bearbeiten)
+export function attachViewerZoom(view, content) {
+  const zp = makeZoomPan(view, content);
+  const pts = new Map();
+  let pinch = null, pan = null, lastTap = 0;
+  view.style.touchAction = 'none';
+  view.addEventListener('pointerdown', (e) => {
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    try { view.setPointerCapture?.(e.pointerId); } catch {}
+    if (pts.size === 2) {
+      const [a, b] = [...pts.values()];
+      pinch = { d0: Math.hypot(a.x - b.x, a.y - b.y), s0: zp.scale, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+      pan = null;
+    } else if (pts.size === 1) {
+      pan = { x: e.clientX, y: e.clientY, moved: false };
+    }
+  });
+  view.addEventListener('pointermove', (e) => {
+    if (!pts.has(e.pointerId)) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch && pts.size >= 2) {
+      const [a, b] = [...pts.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y), mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+      zp.zoomAt(pinch.s0 * d / Math.max(1, pinch.d0), mx, my);
+      zp.panBy(mx - pinch.mx, my - pinch.my);
+      pinch.mx = mx; pinch.my = my; pinch.s0 = zp.scale; pinch.d0 = d;
+    } else if (pan) {
+      const dx = e.clientX - pan.x, dy = e.clientY - pan.y;
+      if (Math.hypot(dx, dy) > 4) pan.moved = true;
+      if (zp.scale > 1) zp.panBy(dx, dy);
+      pan.x = e.clientX; pan.y = e.clientY;
+    }
+  });
+  const end = (e) => {
+    pts.delete(e.pointerId);
+    if (pts.size < 2) pinch = null;
+    if (!pts.size) {
+      if (pan && !pan.moved) {
+        const now = Date.now();
+        if (now - lastTap < 320) { zp.zoomAt(zp.scale > 1.2 ? 1 : 3, e.clientX, e.clientY); lastTap = 0; } else lastTap = now;
+      }
+      pan = null;
+    }
+  };
+  view.addEventListener('pointerup', end);
+  view.addEventListener('pointercancel', end);
+  requestAnimationFrame(() => zp.apply());
+  return zp;
+}
+
+// iOS: Zoomen der ganzen Seite verhindern, solange ein Kartenfenster offen ist
+let blockers = 0;
+const stopGesture = (e) => e.preventDefault();
+function blockPageZoom(on) {
+  blockers += on ? 1 : -1;
+  if (on && blockers === 1) {
+    document.addEventListener('gesturestart', stopGesture, { passive: false });
+    document.addEventListener('gesturechange', stopGesture, { passive: false });
+  } else if (!on && blockers === 0) {
+    document.removeEventListener('gesturestart', stopGesture);
+    document.removeEventListener('gesturechange', stopGesture);
+  }
+}
+export { blockPageZoom };
+
+// ---------------------------------------------------------------------------
+// Editor
+// ---------------------------------------------------------------------------
+// opts: { sid, date, slot, mapUrl, zoneAt(u,v), pimplesAt(pimples,date), onEdit(p, refresh), onInfo(item), onClose }
+export async function openMapEditor(opts) {
+  const { date, slot, mapUrl } = opts;
+  const root = document.createElement('div');
+  root.className = 'mapedit';
+  root.innerHTML = `
+    <div class="me-bar">
+      <button class="btn small" data-me="close">Fertig</button>
+      <div class="grow me-title">${esc(fmtDay(date))} · ${slot === 'morgen' ? 'Morgens' : 'Abends'}</div>
+      <button class="btn small" data-me="help" aria-label="Arten erklärt">?</button>
+    </div>
+    <div class="me-view">
+      <div class="me-content">
+        <img src="${mapUrl}" alt="Gesichtskarte" draggable="false">
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
+      </div>
+      <div class="me-zoomhint">Mit zwei Fingern zoomen</div>
+    </div>
+    <div class="me-tip">Ziehen = markieren · Tippen = Erklärung · Markierung gedrückt halten = verschieben</div>
+    <div class="me-palette">${MARK_ITEMS.map((it) => `<div class="me-item" data-key="${it.key}">${itemIcon(it, 30)}<span>${esc(it.short)}</span></div>`).join('')}</div>
+    <div class="me-loupe" hidden><div class="lp-inner"><img src="${mapUrl}" alt="" draggable="false"><svg viewBox="0 0 100 100" preserveAspectRatio="none"></svg></div><div class="lp-cross"></div></div>
+    <div class="me-ghost" hidden></div>`;
+  document.body.appendChild(root);
+  document.body.classList.add('no-scroll');
+  blockPageZoom(true);
+
+  const view = root.querySelector('.me-view');
+  const content = root.querySelector('.me-content');
+  const svg = content.querySelector('svg');
+  const loupe = root.querySelector('.me-loupe');
+  const lpInner = loupe.querySelector('.lp-inner');
+  const lpImg = lpInner.querySelector('img');
+  const lpSvg = lpInner.querySelector('svg');
+  const ghost = root.querySelector('.me-ghost');
+
+  let items = [];
+  let hideId = null; // Markierung, die gerade verschoben wird
+  const zp = makeZoomPan(view, content, { onChange: () => drawMarkers() });
+
+  function layout() {
+    const side = Math.min(view.clientWidth, view.clientHeight);
+    content.style.width = `${side}px`;
+    content.style.height = `${side}px`;
+    zp.apply();
+  }
+
+  async function reload() {
+    const all = await db.getAll('pimples');
+    const { active, marks } = opts.pimplesAt(all, date);
+    items = [...marks, ...active];
+    drawMarkers();
+  }
+
+  function circles(list, rView) {
+    return list.map((p) => {
+      const cls = markerClass(p);
+      const dashed = p.kind === 'mal' || (p.healedDate && p.healedDate <= date);
+      return `<circle cx="${(p.u * 100).toFixed(3)}" cy="${(p.v * 100).toFixed(3)}" r="${rView.toFixed(3)}" class="${cls}${dashed ? ' dashed' : ''}"/>`;
+    }).join('');
+  }
+
+  function drawMarkers() {
+    const w = content.offsetWidth * zp.scale || 1;
+    svg.innerHTML = circles(items.filter((p) => p.id !== hideId), (R_PX / w) * 100);
+  }
+
+  function uvAt(x, y) {
+    const r = content.getBoundingClientRect();
+    return { u: (x - r.left) / r.width, v: (y - r.top) / r.height };
+  }
+
+  function hitMarker(x, y) {
+    const r = content.getBoundingClientRect();
+    let best = null, bd = HIT_PX;
+    for (const p of items) {
+      const d = Math.hypot(r.left + p.u * r.width - x, r.top + p.v * r.height - y);
+      if (d < bd) { bd = d; best = p; }
+    }
+    return best;
+  }
+
+  function showLoupe(x, y, item) {
+    const { u, v } = uvAt(x, y);
+    const inside = u >= 0 && u <= 1 && v >= 0 && v <= 1;
+    if (!inside) { loupe.hidden = true; return false; }
+    const W = Math.max(content.offsetWidth * zp.scale * 2, content.offsetWidth * 3);
+    lpImg.style.width = lpSvg.style.width = `${W}px`;
+    lpImg.style.height = lpSvg.style.height = `${W}px`;
+    const off = `translate(${LOUPE / 2 - u * W}px, ${LOUPE / 2 - v * W}px)`;
+    lpImg.style.transform = lpSvg.style.transform = off;
+    lpSvg.innerHTML = circles(items.filter((p) => p.id !== hideId), (R_PX / W) * 100)
+      + `<circle cx="${(u * 100).toFixed(3)}" cy="${(v * 100).toFixed(3)}" r="${((R_PX / W) * 100).toFixed(3)}" class="${markerClass(item)}${item.kind === 'mal' ? ' dashed' : ''} drag"/>`;
+    let lx = x - LOUPE / 2, ly = y - LOUPE - 46;
+    if (ly < 60) ly = y + 46;
+    lx = Math.max(6, Math.min(window.innerWidth - LOUPE - 6, lx));
+    loupe.style.transform = `translate(${lx}px, ${ly}px)`;
+    loupe.hidden = false;
+    return true;
+  }
+
+  function showGhost(x, y, item) {
+    ghost.innerHTML = itemIcon(itemFor(item.kind ? item : { type: item.type }), 34);
+    ghost.style.transform = `translate(${x - 17}px, ${y - 17}px)`;
+    ghost.hidden = false;
+  }
+
+  async function dropNew(it, x, y) {
+    const { u, v } = uvAt(x, y);
+    if (u < 0 || u > 1 || v < 0 || v > 1) return;
+    const zone = opts.zoneAt(u, v);
+    if (!zone) { toast('Dort ist keine Haut auf der Karte'); return; }
+    const base = { id: uid(), u: round4(u), v: round4(v), zone, firstDate: date, firstSlot: slot, fadedDate: null, marks: {}, createdAt: Date.now() };
+    const rec = it.kind === 'mal'
+      ? { ...base, kind: 'mal', type: 'Pickelmal', markColor: it.markColor, markType: it.markColor, healedDate: date }
+      : { ...base, kind: 'pickel', type: it.type, healedDate: null, markType: null };
+    await db.put('pimples', rec);
+    toast(`${it.short} markiert`);
+    await reload();
+  }
+
+  async function dropMove(p, x, y) {
+    const { u, v } = uvAt(x, y);
+    const zone = u >= 0 && u <= 1 && v >= 0 && v <= 1 ? opts.zoneAt(u, v) : null;
+    if (!zone) { toast('Dort ist keine Haut – Markierung bleibt, wo sie war'); return; }
+    p.u = round4(u); p.v = round4(v); p.zone = zone;
+    if (p.healedDate) { p.marks = {}; } // Mal an neuer Stelle neu messen
+    await db.put('pimples', p);
+  }
+
+  // ---------- Bedienung ----------
+  const pts = new Map();
+  let pinch = null, tap = null, drag = null, lastTap = 0;
+
+  function startDrag(d) {
+    d.started = true;
+    clearTimeout(d.timer);
+    if (d.kind === 'move') { hideId = d.p.id; drawMarkers(); }
+  }
+  function moveDrag(d, x, y) {
+    const it = d.kind === 'new' ? d.item : d.p;
+    const overMap = showLoupe(x, y, it);
+    if (d.kind === 'new' && !overMap) showGhost(x, y, d.item); else ghost.hidden = true;
+  }
+  async function endDrag(d, x, y, cancel) {
+    loupe.hidden = true; ghost.hidden = true;
+    if (!cancel && d.started) {
+      if (d.kind === 'new') await dropNew(d.item, x, y);
+      else await dropMove(d.p, x, y);
+    }
+    hideId = null;
+    await reload();
+  }
+
+  root.addEventListener('pointerdown', (e) => {
+    const pal = e.target.closest('.me-item');
+    if (pal) {
+      e.preventDefault();
+      try { pal.setPointerCapture?.(e.pointerId); } catch {}
+      drag = { kind: 'new', item: MARK_ITEMS.find((x) => x.key === pal.dataset.key), x0: e.clientX, y0: e.clientY, started: false, pid: e.pointerId, el: pal };
+      pal.classList.add('pressed');
+      return;
+    }
+    if (!e.target.closest('.me-view')) return;
+    e.preventDefault();
+    try { view.setPointerCapture?.(e.pointerId); } catch {}
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size === 2) {
+      if (drag && drag.kind === 'move') { clearTimeout(drag.timer); endDrag(drag, 0, 0, true); drag = null; }
+      tap = null;
+      const [a, b] = [...pts.values()];
+      pinch = { d0: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+      return;
+    }
+    if (pts.size > 2) return;
+    const hit = hitMarker(e.clientX, e.clientY);
+    if (hit) {
+      drag = { kind: 'move', p: hit, x0: e.clientX, y0: e.clientY, started: false, pid: e.pointerId };
+      drag.timer = setTimeout(() => { if (drag && !drag.started) { startDrag(drag); moveDrag(drag, drag.x0, drag.y0); } }, HOLD_MS);
+    } else {
+      tap = { x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, moved: false, pid: e.pointerId };
+    }
+  });
+
+  root.addEventListener('pointermove', (e) => {
+    if (drag && drag.pid === e.pointerId) {
+      const dist = Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0);
+      if (!drag.started && dist > 7) startDrag(drag);
+      if (drag.started) moveDrag(drag, e.clientX, e.clientY);
+      return;
+    }
+    if (!pts.has(e.pointerId)) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch && pts.size >= 2) {
+      const [a, b] = [...pts.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y), mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+      zp.zoomAt(zp.scale * d / Math.max(1, pinch.d0), mx, my);
+      zp.panBy(mx - pinch.mx, my - pinch.my);
+      pinch = { d0: d, mx, my };
+      root.querySelector('.me-zoomhint')?.remove();
+      return;
+    }
+    if (tap && tap.pid === e.pointerId) {
+      const dx = e.clientX - tap.x, dy = e.clientY - tap.y;
+      if (Math.hypot(e.clientX - tap.x0, e.clientY - tap.y0) > 7) tap.moved = true;
+      if (tap.moved && zp.scale > 1) zp.panBy(dx, dy);
+      tap.x = e.clientX; tap.y = e.clientY;
+    }
+  });
+
+  const finish = async (e, cancel) => {
+    if (drag && drag.pid === e.pointerId) {
+      const d = drag;
+      drag = null;
+      clearTimeout(d.timer);
+      d.el?.classList.remove('pressed');
+      if (d.started) { await endDrag(d, e.clientX, e.clientY, cancel); return; }
+      if (cancel) return;
+      if (d.kind === 'new') opts.onInfo?.(d.item);
+      else opts.onEdit?.(d.p, reload);
+      return;
+    }
+    pts.delete(e.pointerId);
+    if (pts.size < 2) pinch = null;
+    if (tap && tap.pid === e.pointerId) {
+      const t = tap;
+      tap = null;
+      if (cancel || t.moved) return;
+      const now = Date.now();
+      if (now - lastTap < 320) { zp.zoomAt(zp.scale > 1.2 ? 1 : 3, e.clientX, e.clientY); lastTap = 0; return; }
+      lastTap = now;
+    }
+  };
+  root.addEventListener('pointerup', (e) => finish(e, false));
+  root.addEventListener('pointercancel', (e) => finish(e, true));
+
+  root.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-me]');
+    if (!b) return;
+    if (b.dataset.me === 'close') close();
+    else if (b.dataset.me === 'help') opts.onInfo?.(null);
+  });
+
+  function close() {
+    root.remove();
+    blockPageZoom(false);
+    document.body.classList.remove('no-scroll');
+    window.removeEventListener('resize', layout);
+    opts.onClose?.();
+  }
+  window.addEventListener('resize', layout);
+  layout();
+  await reload();
+  return { reload, close };
+}
+
+function round4(x) { return Math.round(x * 10000) / 10000; }

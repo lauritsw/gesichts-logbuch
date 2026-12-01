@@ -77,8 +77,11 @@ function fromVideoHint(hint, W, H) {
 
 // landmarker: MediaPipe FaceLandmarker im IMAGE-Modus (oder null)
 // hint: { lm, aspect } Gesichtspunkte aus dem Videobild beim Auslösen (oder null)
-export async function processPhoto(blob, landmarker, hint = null) {
-  const { img, url, w: W, h: H } = await decode(blob);
+// src: Blob (Kamerafoto) oder Canvas (Videobild in voller Größe)
+export async function processPhoto(src, landmarker, hint = null) {
+  const isCanvas = typeof HTMLCanvasElement !== 'undefined' && src instanceof HTMLCanvasElement;
+  const { img, url, w: W, h: H } = isCanvas ? { img: src, url: null, w: src.width, h: src.height } : await decode(src);
+  const blob = isCanvas ? null : src;
   try {
     let lm = null, source = null;
     if (landmarker) {
@@ -131,9 +134,10 @@ export async function processPhoto(blob, landmarker, hint = null) {
       release(c);
       if (b) { out = b; outW = crop[2]; outH = crop[3]; } else crop = null;
     } else crop = null;
+    if (!out) out = await new Promise((r) => img.toBlob(r, 'image/jpeg', 0.92)); // Videobild ohne Zuschnitt
 
     return { blob: out, width: outW, height: outH, full: [W, H], crop, sharp, face: !!lm, faceFrom: source, faceW: Math.round(faceW), lm: source === 'foto' ? lm : null };
   } finally {
-    URL.revokeObjectURL(url);
+    if (url) URL.revokeObjectURL(url);
   }
 }

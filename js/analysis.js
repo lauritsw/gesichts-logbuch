@@ -277,6 +277,10 @@ export function zoneAt(u, v) {
   return z >= 0 ? ZONE_KEYS[z] : null;
 }
 
+// Einträge mit kind === 'mal' sind selbst markierte Pickelmale (healedDate = Tag des Markierens).
+// Sie zählen nicht als Pickel.
+export const isPimple = (p) => !p.deleted && p.kind !== 'mal';
+
 // Pickel, die zu einem Zeitpunkt aktiv sind bzw. ein sichtbares Mal hinterlassen
 export function pimplesAt(pimples, date) {
   const active = [], marks = [];
@@ -312,7 +316,20 @@ export async function updateMarks(pimples, maps) {
       dirty = true;
     }
     const series = Object.values(p.marks).filter(Boolean).sort((a, b) => a.date.localeCompare(b.date));
-    if (series.length) {
+    if (p.kind === 'mal') {
+      // selbst markiert: Farbe bleibt wie gewählt; verblasst erst, wenn es einmal messbar war
+      // und danach zweimal hintereinander nicht mehr
+      if (p.markType !== p.markColor) { p.markType = p.markColor || 'rot'; dirty = true; }
+      const first = series.findIndex((x) => markKind(x) !== 'kein Mal');
+      if (first >= 0) {
+        for (let i = first + 1; i < series.length - 1; i++) {
+          if (markKind(series[i]) === 'kein Mal' && markKind(series[i + 1]) === 'kein Mal') {
+            if (p.fadedDate !== series[i].date) { p.fadedDate = series[i].date; dirty = true; }
+            break;
+          }
+        }
+      }
+    } else if (series.length) {
       const kind = markKind(series[0]);
       if (p.markType !== kind) { p.markType = kind; dirty = true; }
       if (kind === 'kein Mal') {
@@ -391,7 +408,7 @@ function windowFor(date, expo) {
 
 function newPerDay(pimples) {
   const m = new Map();
-  for (const p of pimples) if (!p.deleted && p.firstDate) m.set(p.firstDate, (m.get(p.firstDate) || 0) + 1);
+  for (const p of pimples) if (isPimple(p) && p.firstDate) m.set(p.firstDate, (m.get(p.firstDate) || 0) + 1);
   return m;
 }
 
@@ -476,8 +493,8 @@ export function flareForDay(date, ctx) {
   }
   const felt = feelings.filter((f) => IRRITATION_ARTS.has(f.art) && dayDiff(f.date, date) >= 0 && dayDiff(f.date, date) <= 2);
   if (felt.length) signs.push(`Hautgefühl: ${[...new Set(felt.map((f) => f.art))].join(', ')}`);
-  const earlier = pimples.filter((x) => !x.deleted && x.firstDate < date && x.zone);
-  const todays = pimples.filter((x) => !x.deleted && x.firstDate === date && x.zone);
+  const earlier = pimples.filter((x) => isPimple(x) && x.firstDate < date && x.zone);
+  const todays = pimples.filter((x) => isPimple(x) && x.firstDate === date && x.zone);
   if (earlier.length >= 8 && todays.length >= 2) {
     const share = {};
     for (const x of earlier) share[x.zone] = (share[x.zone] || 0) + 1 / earlier.length;
@@ -603,7 +620,8 @@ export async function computeReport() {
     redness[zone] = compareSeries(series);
   }
   await updateMarks(pimples, maps);
-  const live = pimples.filter((p) => !p.deleted);
+  const live = pimples.filter(isPimple);
+  const ownMarks = pimples.filter((p) => !p.deleted && p.kind === 'mal');
   const healed = live.filter((p) => p.healedDate);
   const heal = healed.map((p) => dayDiff(p.firstDate, p.healedDate));
   const faded = healed.filter((p) => p.fadedDate && p.markType && p.markType !== 'kein Mal');
@@ -646,7 +664,8 @@ export async function computeReport() {
       active: live.filter((p) => !p.healedDate).length, total: live.length, lastWeek, before, spanDays,
       heal: heal.length ? { ...meanCI(heal), status: heal.length >= 8 && spanDays >= 28 ? 'belastbar' : 'Tendenz' } : null,
       fade: fade.length ? { ...meanCI(fade), status: fade.length >= 8 && spanDays >= 28 ? 'belastbar' : 'Tendenz' } : null,
-      marks: live.filter((p) => p.healedDate && p.markType && p.markType !== 'kein Mal' && !p.fadedDate).reduce((o, p) => { o[p.markType] = (o[p.markType] || 0) + 1; return o; }, {}),
+      marks: [...live, ...ownMarks].filter((p) => p.healedDate && p.markType && p.markType !== 'kein Mal' && !p.fadedDate).reduce((o, p) => { o[p.markType] = (o[p.markType] || 0) + 1; return o; }, {}),
+      ownMarks: ownMarks.length,
       types, zones: zonesCount,
     },
     events, rosacea,
