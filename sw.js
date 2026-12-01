@@ -2,8 +2,9 @@
 // Bei jedem Update VERSION erhöhen (gleich wie in js/version.js).
 // Fotos und Einträge liegen in IndexedDB und werden hier nie angefasst.
 
-const VERSION = '2.2.1';
+const VERSION = '3.0.0';
 const CACHE = `gl-app-${VERSION}`;
+const ORT_CACHE = 'gl-ort-1.31.1';
 
 const ASSETS = [
   './',
@@ -28,6 +29,9 @@ const ASSETS = [
   './js/color.js',
   './js/analysis.js',
   './js/knowledge.js',
+  './js/detect.js',
+  './js/detect-worker.js',
+  './js/suggest.js',
   './vendor/mediapipe/vision_bundle.js',
   './vendor/mediapipe/wasm/vision_wasm_internal.js',
   './vendor/mediapipe/wasm/vision_wasm_internal.wasm',
@@ -51,8 +55,9 @@ self.addEventListener('message', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
     for (const key of await caches.keys()) {
-      // Nur alte App-Versionen löschen. Der Modell-Cache (gl-model-…) bleibt.
-      if (key.startsWith('gl-app-') && key !== CACHE) await caches.delete(key);
+      // Nur alte App-Versionen löschen. Modell-Cache (gl-model-…) und Erkennung (gl-ort-…) bleiben,
+      // außer eine ältere ONNX-Runtime-Version.
+      if ((key.startsWith('gl-app-') && key !== CACHE) || (key.startsWith('gl-ort-') && key !== ORT_CACHE)) await caches.delete(key);
     }
     await self.clients.claim();
   })());
@@ -69,6 +74,20 @@ self.addEventListener('fetch', (event) => {
   }
 
   if (req.method !== 'GET' || url.origin !== self.location.origin) return;
+
+  // Erkennung (Version 3): ONNX Runtime Web erst bei Bedarf laden und dann behalten –
+  // eigener Speicher, der bei App-Updates nicht gelöscht wird
+  if (url.pathname.includes('/vendor/ort/')) {
+    event.respondWith((async () => {
+      const cache = await caches.open(ORT_CACHE);
+      const hit = await cache.match(req, { ignoreSearch: true });
+      if (hit) return hit;
+      const res = await fetch(req);
+      if (res.ok) cache.put(req, res.clone()).catch(() => {});
+      return res;
+    })());
+    return;
+  }
 
   event.respondWith((async () => {
     const cache = await caches.open(CACHE);

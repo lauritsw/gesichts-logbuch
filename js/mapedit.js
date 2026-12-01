@@ -113,7 +113,8 @@ export { blockPageZoom };
 // ---------------------------------------------------------------------------
 // Editor
 // ---------------------------------------------------------------------------
-// opts: { sid, date, slot, mapUrl, zoneAt(u,v), pimplesAt(pimples,date), onEdit(p, refresh), onInfo(item), onClose }
+// opts: { sid, date, slot, mapUrl, zoneAt(u,v), pimplesAt(pimples,date), loadSuggestions(), onSuggestion(s, refresh),
+//         onEdit(p, refresh), onInfo(item), onClose }
 export async function openMapEditor(opts) {
   const { date, slot, mapUrl } = opts;
   const root = document.createElement('div');
@@ -149,6 +150,7 @@ export async function openMapEditor(opts) {
   const ghost = root.querySelector('.me-ghost');
 
   let items = [];
+  let sugs = [];     // Vorschläge der automatischen Erkennung (nur antippen, nicht verschieben)
   let hideId = null; // Markierung, die gerade verschoben wird
   const zp = makeZoomPan(view, content, { onChange: () => drawMarkers() });
 
@@ -163,7 +165,15 @@ export async function openMapEditor(opts) {
     const all = await db.getAll('pimples');
     const { active, marks } = opts.pimplesAt(all, date);
     items = [...marks, ...active];
+    try { sugs = opts.loadSuggestions ? await opts.loadSuggestions() : []; } catch { sugs = []; }
     drawMarkers();
+  }
+
+  function sugCircles(rView) {
+    return sugs.map((x) => {
+      const c = `cx="${(x.u * 100).toFixed(3)}" cy="${(x.v * 100).toFixed(3)}" r="${rView.toFixed(3)}"`;
+      return `<circle ${c} class="mkr sug-bg"/><circle ${c} class="mkr sug"/>`;
+    }).join('');
   }
 
   function circles(list, rView) {
@@ -176,7 +186,7 @@ export async function openMapEditor(opts) {
 
   function drawMarkers() {
     const w = content.offsetWidth * zp.scale || 1;
-    svg.innerHTML = circles(items.filter((p) => p.id !== hideId), (R_PX / w) * 100);
+    svg.innerHTML = circles(items.filter((p) => p.id !== hideId), (R_PX / w) * 100) + sugCircles((R_PX / w) * 100);
   }
 
   function uvAt(x, y) {
@@ -187,7 +197,7 @@ export async function openMapEditor(opts) {
   function hitMarker(x, y) {
     const r = content.getBoundingClientRect();
     let best = null, bd = HIT_PX;
-    for (const p of items) {
+    for (const p of [...items, ...sugs]) {
       const d = Math.hypot(r.left + p.u * r.width - x, r.top + p.v * r.height - y);
       if (d < bd) { bd = d; best = p; }
     }
@@ -203,7 +213,7 @@ export async function openMapEditor(opts) {
     lpImg.style.height = lpSvg.style.height = `${W}px`;
     const off = `translate(${LOUPE / 2 - u * W}px, ${LOUPE / 2 - v * W}px)`;
     lpImg.style.transform = lpSvg.style.transform = off;
-    lpSvg.innerHTML = circles(items.filter((p) => p.id !== hideId), (R_PX / W) * 100)
+    lpSvg.innerHTML = circles(items.filter((p) => p.id !== hideId), (R_PX / W) * 100) + sugCircles((R_PX / W) * 100)
       + `<circle cx="${(u * 100).toFixed(3)}" cy="${(v * 100).toFixed(3)}" r="${((R_PX / W) * 100).toFixed(3)}" class="${markerClass(item)}${item.kind === 'mal' ? ' dashed' : ''} drag"/>`;
     let lx = x - LOUPE / 2, ly = y - LOUPE - 46;
     if (ly < 60) ly = y + 46;
@@ -288,7 +298,9 @@ export async function openMapEditor(opts) {
     }
     if (pts.size > 2) return;
     const hit = hitMarker(e.clientX, e.clientY);
-    if (hit) {
+    if (hit && sugs.includes(hit)) {
+      tap = { x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, moved: false, pid: e.pointerId, sug: hit };
+    } else if (hit) {
       drag = { kind: 'move', p: hit, x0: e.clientX, y0: e.clientY, started: false, pid: e.pointerId };
       drag.timer = setTimeout(() => { if (drag && !drag.started) { startDrag(drag); moveDrag(drag, drag.x0, drag.y0); } }, HOLD_MS);
     } else {
@@ -340,6 +352,7 @@ export async function openMapEditor(opts) {
       const t = tap;
       tap = null;
       if (cancel || t.moved) return;
+      if (t.sug) { opts.onSuggestion?.(t.sug, reload); return; }
       const now = Date.now();
       if (now - lastTap < 320) { zp.zoomAt(zp.scale > 1.2 ? 1 : 3, e.clientX, e.clientY); lastTap = 0; return; }
       lastTap = now;

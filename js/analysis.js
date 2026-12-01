@@ -293,7 +293,7 @@ export function pimplesAt(pimples, date) {
 }
 
 const RED = 1.5, BROWN = -2.0;
-function markKind(m) {
+export function markKind(m) {
   if (!m) return null;
   const red = m.da >= RED, brown = m.dL <= BROWN;
   return red && brown ? 'rot-braun' : red ? 'rot' : brown ? 'braun' : 'kein Mal';

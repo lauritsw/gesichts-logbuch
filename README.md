@@ -1,4 +1,4 @@
-# Gesichts-Logbuch („Skincare“) – Version 2
+# Gesichts-Logbuch („Skincare“) – Version 3
 
 Web-App fürs iPhone: Gesichtsfotos morgens und abends, Pflege, Hautgefühl, Zucker, Sport, Rasur und Produkte mit Inhaltsstoffen. Alles bleibt auf dem iPhone.
 
@@ -10,6 +10,8 @@ Version 2: Gesichtskarte aus allen Winkeln, Belichtungsausgleich, Rötung (Grund
 
 2.2.1: Markieren nur noch als Pickel, Pickelmal rot oder Pickelmal braun (ohne Pickel-Arten). Kamera nimmt immer das Größte, was das Handy anbietet: Video in Höchstgröße; bietet die Kamera größere echte Fotos an (z. B. 48 MP), wird das zuerst probiert – scheitert es oder stürzt die Seite dabei ab, merkt sich die App das bis zum nächsten iOS-Update und nimmt das Videobild.
 
+3.0: Automatische Erkennung. Nach jeder Fotoserie sucht ein eigenes Startmodell (YOLO26s, trainiert auf öffentlichen Roboflow-Daten, Klassen Pickel und Pickelmal) auf jedem Foto. Funde werden über das Gesichtsnetz auf die Karte übertragen, aus mehreren Winkeln zusammengelegt und als Vorschläge gezeigt; gezählt wird nur, was bestätigt wird. Das Modell rechnet auf dem iPhone (ONNX Runtime Web im Hintergrund), wird beim ersten Mal geladen (ca. 38 MB + 15 MB) und dann gespeichert.
+
 ## Ordner
 
 | Pfad | Inhalt |
@@ -20,7 +22,8 @@ Version 2: Gesichtskarte aus allen Winkeln, Belichtungsausgleich, Rötung (Grund
 | `vendor/mediapipe/` | Gesichtspunkte (Apache-2.0), Nutzungsstatistik deaktiviert |
 | `vendor/zbar/` | Barcode-Scanner (LGPL-2.1) |
 | `js/facemesh-data.js` | UV-Koordinaten und Dreiecke des MediaPipe-Standardgesichts (Apache-2.0) |
-| `models/` | hierhin gehört `face_landmarker.task` (siehe unten) |
+| `models/` | `face_landmarker.task` (siehe unten) und `pickel-v1.onnx` (Erkennungsmodell, Version 3) |
+| `vendor/ort/` | ONNX Runtime Web 1.31.1 (MIT), nur WebAssembly |
 
 ## Gesichtsmodell
 

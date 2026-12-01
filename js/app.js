@@ -673,15 +673,117 @@ function cellsPath(cells) {
   return cells.map((c) => `M${((c % GRID) * w).toFixed(3)} ${(Math.floor(c / GRID) * w).toFixed(3)}h${w.toFixed(3)}v${w.toFixed(3)}h-${w.toFixed(3)}Z`).join('');
 }
 
-function mapFigure(src, { active = [], marks = [], areas = [], tapSid = null, overlay = null } = {}) {
+function sugCircles(sugs, r = 2) {
+  return sugs.map((x) => {
+    const c = `cx="${(x.u * 100).toFixed(2)}" cy="${(x.v * 100).toFixed(2)}" r="${r}"`;
+    return `<circle ${c} class="mkr sug-bg"/><circle ${c} class="mkr sug"/>`;
+  }).join('');
+}
+
+function mapFigure(src, { active = [], marks = [], areas = [], sugs = [], tapSid = null, overlay = null } = {}) {
   const circ = (p, dashed) => `<circle cx="${(p.u * 100).toFixed(2)}" cy="${(p.v * 100).toFixed(2)}" r="2" class="${markerClass(p)}${dashed ? ' dashed' : ''}"/>`;
   const pim = active.map((p) => circ(p, false)).join('');
   const mk = marks.map((p) => circ(p, true)).join('');
   const ar = areas.length ? `<path class="area" d="${cellsPath(areas.flatMap((a) => a.cells))}"/>` : '';
   return `<div class="map-wrap" ${tapSid ? `data-action="map-edit" data-sid="${tapSid}"` : ''}>
     <img src="${src}" alt="Gesichtskarte">${overlay ? `<img class="heat" src="${overlay}" alt="">` : ''}
-    <svg viewBox="0 0 100 100" preserveAspectRatio="none">${ar}${mk}${pim}</svg></div>`;
+    <svg viewBox="0 0 100 100" preserveAspectRatio="none">${ar}${mk}${pim}${sugCircles(sugs)}</svg></div>`;
 }
+
+// ---------- Automatische Erkennung (Version 3) ----------
+const SUG_FAILED = new Set();
+function rerenderIfHere(s) {
+  const here = state.tab === 'heute' && sid(state.date, state.slot) === s;
+  if (here && !document.querySelector('.sheet-wrap, .cam, .viewer, .mapview, .mapedit')) render();
+}
+function kickSuggest(s, opts) {
+  if (state.settings.detect === false || (SUG_FAILED.has(s) && !opts?.force)) return;
+  SUG_FAILED.delete(s);
+  import('./suggest.js').then(async (sg) => {
+    if (sg.isRunning(s)) return;
+    if (!opts?.force && !(await sg.needsRun(s))) return;
+    const job = sg.ensureSuggestions(s, {
+      force: !!opts?.force,
+      onStatus: (m) => { const el = document.querySelector(`[data-sug-msg="${s}"]`); if (el) el.textContent = m; },
+    });
+    rerenderIfHere(s); // Hinweis „Pickel werden gesucht …“ zeigen
+    job.catch((e) => { console.error(e); SUG_FAILED.add(s); }).finally(() => rerenderIfHere(s));
+  }).catch((e) => console.error(e));
+}
+
+async function suggestHtml(s) {
+  if (state.settings.detect === false) return { html: '', sugs: [] };
+  const sg = await import('./suggest.js');
+  const sugs = await sg.openSuggestions(s);
+  let html = '';
+  if (sg.isRunning(s)) {
+    html += `<p class="hint sug-status"><span class="spinner"></span><span data-sug-msg="${s}">${esc(sg.suggestState.message[s] || 'Pickel werden gesucht …')}</span></p>`;
+  } else if (SUG_FAILED.has(s)) {
+    html += `<p class="hint">Automatische Erkennung hat nicht geklappt: ${esc(sg.suggestState.message[s] || '')}</p>
+      <button class="btn small block" data-action="sug-retry" data-sid="${s}">Erneut suchen</button>`;
+  } else {
+    kickSuggest(s);
+  }
+  if (sugs.length) {
+    html += `<button class="btn primary block" data-action="sug-review" data-sid="${s}">${sugs.length} Vorschl${sugs.length === 1 ? 'ag' : 'äge'} prüfen</button>
+      <p class="hint small">Gestrichelte Kreise auf der Karte: von der App gefunden, noch nicht bestätigt.</p>`;
+  }
+  return { html, sugs };
+}
+
+actions['sug-retry'] = (el) => { kickSuggest(el.dataset.sid, { force: true }); setTimeout(render, 50); };
+actions['sug-review'] = (el) => openSuggestionReview(el.dataset.sid);
+
+async function openSuggestionReview(sidv, { startId = null, onDone = null } = {}) {
+  const sg = await import('./suggest.js');
+  let list = await sg.openSuggestions(sidv);
+  if (startId) list = [...list.filter((x) => x.id === startId), ...list.filter((x) => x.id !== startId)];
+  if (!list.length) { toast('Keine offenen Vorschläge'); return; }
+  let i = 0, decided = 0, busy = false;
+  const el = openSheet(`
+    <div class="sheet-head"><h2>Vorschläge prüfen</h2><button class="linkbtn" data-action="sheet-close">Fertig</button></div>
+    <div class="sug-body"></div>`, {
+    full: true,
+    onClose: () => { if (onDone) onDone(); else render(); },
+  });
+  async function show() {
+    const x = list[i];
+    const body = el.querySelector('.sug-body');
+    if (!x) {
+      closeSheet();
+      toast(decided ? 'Alle Vorschläge geprüft – danke!' : 'Keine weiteren Vorschläge');
+      return;
+    }
+    const isMal = x.cls === 'pickelmal';
+    const pre = isMal ? (x.color === 'braun' ? 'braun' : 'rot') : 'pickel';
+    body.innerHTML = `
+      <p class="hint">${i + 1} von ${list.length} · ${esc(ZONE_LABELS[x.zone] || '')}${x.angle ? ` · Foto ${esc((ANGLE_LABELS[x.angle] || x.angle).toLowerCase())}` : ''}</p>
+      <div class="sug-crop"><div class="sug-ph">Foto wird geladen …</div></div>
+      <p class="sug-q">Die App meint: <strong>${isMal ? 'Pickelmal' : 'Pickel'}</strong> <span class="muted">(${esc(sg.confidenceText(x.score))})</span>. Was ist an der markierten Stelle?</p>
+      <div class="sug-choices">
+        ${[['pickel', 'Pickel'], ['rot', 'Pickelmal rot'], ['braun', 'Pickelmal braun'], ['nichts', 'Nichts davon']].map(([k, l]) =>
+          `<button class="btn ${k === pre ? 'primary' : ''}" data-sg="${k}">${l}</button>`).join('')}
+      </div>
+      <button class="btn ghost block" data-sg="skip">Später entscheiden</button>`;
+    const c = await sg.suggestionCrop(x, 640).catch(() => null);
+    if (list[i] !== x) return;
+    const box = body.querySelector('.sug-crop');
+    if (c) { c.className = 'sug-canvas'; box.innerHTML = ''; box.appendChild(c); }
+    else box.innerHTML = '<div class="sug-ph">Foto nicht mehr vorhanden – die Stelle siehst du auf der Gesichtskarte.</div>';
+  }
+  el.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-sg]');
+    if (!b || busy) return;
+    busy = true;
+    try {
+      if (b.dataset.sg !== 'skip') { await sg.decide(list[i], b.dataset.sg); decided++; }
+      i++;
+      await show();
+    } finally { busy = false; }
+  });
+  show();
+}
+
 
 async function mapCardHtml(date, slot, photos, ctx) {
   const s = sid(date, slot);
@@ -719,9 +821,11 @@ async function mapCardHtml(date, slot, photos, ctx) {
   const flare = an.flareForDay(date, { ...ctx, maps, pimples });
   if (flare?.ready) status += `<div class="alert">${flareHtml(flare)}</div>`;
   const miss = map.missing ? `<p class="hint small">Auf ${map.missing} Foto${map.missing > 1 ? 's' : ''} wurde kein Gesicht erkannt.</p>` : '';
+  const sug = await suggestHtml(s);
   return `<section class="card">${head}
-    ${mapFigure(blobUrl(map.blob), { active, marks, areas, tapSid: s })}
-    <div class="map-legend"><span><i class="lg-pimple"></i>Pickel ${active.length}</span><span><i class="lg-mark"></i>Pickelmale ${marks.length}</span></div>
+    ${mapFigure(blobUrl(map.blob), { active, marks, areas, sugs: sug.sugs, tapSid: s })}
+    <div class="map-legend"><span><i class="lg-pimple"></i>Pickel ${active.length}</span><span><i class="lg-mark"></i>Pickelmale ${marks.length}</span>${sug.sugs.length ? `<span><i class="lg-sug"></i>Vorschläge ${sug.sugs.length}</span>` : ''}</div>
+    ${sug.html}
     <p class="hint small">Karte antippen: vergrößern und Pickel oder Pickelmale markieren.</p>
     ${miss}${status}
     <button class="btn block small" data-action="map-view" data-sid="${s}">Groß ansehen und Verlauf</button>
@@ -740,6 +844,8 @@ actions['map-edit'] = async (el) => {
   await me.openMapEditor({
     sid: sidv, date: map.date, slot: map.slot, mapUrl: url,
     zoneAt: an.zoneAt, pimplesAt: an.pimplesAt,
+    loadSuggestions: async () => (state.settings.detect === false ? [] : (await import('./suggest.js')).openSuggestions(sidv)),
+    onSuggestion: (x, refresh) => openSuggestionReview(sidv, { startId: x.id, onDone: refresh }),
     onEdit: (p, refresh) => openPimpleSheet(p, { date: map.date, onDone: refresh }),
     onInfo: (item) => openTypeInfo(item),
     onClose: () => { URL.revokeObjectURL(url); render(); },
@@ -998,6 +1104,22 @@ VIEWS.auswertung = async () => {
     if (zs.length) h += `<div class="res-row"><div class="res-main"><span>Wo am häufigsten</span></div><div class="reason">${zs.map(([z, n]) => `${esc(ZONE_LABELS[z])} ${n}`).join(' · ')}</div></div>`;
   }
   h += `</section>`;
+
+  // Automatische Erkennung: wie oft lag sie richtig?
+  if (state.settings.detect !== false) {
+    const st = await (await import('./suggest.js')).suggestionStats();
+    const row = (label, o) => {
+      const n = o.ja + o.anders + o.nein;
+      if (!n) return `<div class="res-row"><div class="res-main"><span>${label}</span><span class="muted">noch keine geprüft</span></div></div>`;
+      return `<div class="res-row"><div class="res-main"><span>${label}</span><span>${fmtNum(o.ja / n * 100, 0)} % richtig</span></div>
+        <div class="reason">${n} geprüft: ${o.ja} richtig, ${o.anders} war etwas anderes, ${o.nein} war nichts</div></div>`;
+    };
+    h += `<section class="card"><div class="card-head"><div class="card-title">Automatische Erkennung</div><div class="card-sub">deine Antworten</div></div>
+      ${row('Pickel-Vorschläge', st.pickel)}${row('Pickelmal-Vorschläge', st.pickelmal)}
+      ${st.offen ? `<p class="hint small">${st.offen} Vorschl${st.offen === 1 ? 'ag ist' : 'äge sind'} noch offen.</p>` : ''}
+      <p class="hint small">Übersehene Pickel markierst du wie bisher selbst auf der Karte. Mit deinen Antworten lässt sich das Modell später nachtrainieren.</p>
+    </section>`;
+  }
 
   // Pickel nach starken Wirkstoffen
   const S = rep.strong;
@@ -1385,6 +1507,14 @@ VIEWS.einstellungen = async () => {
     <p class="small muted" style="margin:6px 0 0">Hinten: schärfere Fotos mit Autofokus. Du hältst das Handy mit der Rückseite zum Gesicht, die App löst selbst aus – auf den Bildschirm schaust du erst am Ende. Umschalten geht auch bei der Aufnahme oben rechts.</p>
     <button class="btn block" style="margin-top:12px" data-action="camtest">Kamera testen</button>
     <p class="small muted" style="margin:6px 0 0">Prüft, welche Fotogröße das iPhone liefert. Macht mit beiden Kameras ein paar Testfotos (ca. 1 Minute); sie werden nicht gespeichert.</p>
+  </section>`;
+
+  const detMod = await import('./detect.js');
+  const cached = await detMod.modelCached();
+  h += `<section class="card"><div class="card-head"><div class="card-title">Automatische Erkennung</div></div>
+    ${sw('opt', 'detect', s.detect !== false, 'Pickel vorschlagen', 'nach jeder Fotoserie – du bestätigst oder korrigierst')}
+    ${sw('opt', 'detectMarks', s.detectMarks !== false, 'Auch Pickelmale vorschlagen', 'nur wenn die App ziemlich sicher ist')}
+    <p class="small muted" style="margin:6px 0 0">Eigenes Startmodell „${detMod.DETECT_MODEL.name}“ (öffentliche Bilddaten, Pickel und Pickelmale). Es rechnet nur auf dem iPhone, die Fotos verlassen das Gerät nicht. ${cached ? 'Modell ist gespeichert.' : `Wird beim ersten Mal geladen (ca. ${detMod.DETECT_MODEL.mb} MB, besser im WLAN).`} Pickelmale erkennt es noch schlecht – deine Antworten zeigen in der Auswertung, wie oft es richtig liegt.</p>
   </section>`;
 
   h += `<section class="card"><div class="card-head"><div class="card-title">Eingaben</div></div>

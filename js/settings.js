@@ -36,6 +36,8 @@ export const DEFAULT_SETTINGS = {
   showMetrics: true,
   distance: 'mittel',
   camera: 'vorne',
+  detect: true,        // Version 3: Pickel nach jeder Fotoserie vorschlagen
+  detectMarks: true,   // auch Pickelmale vorschlagen (strengere Schwelle)
   backupReminderDays: 7,
   slotSwitchHour: 14,
 };

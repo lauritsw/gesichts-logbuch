@@ -137,7 +137,7 @@ export async function detectLandmarks(photoCanvas, landmarker) {
 }
 
 // Wie direkt zeigt jedes Dreieck zur Kamera (0–1)
-function facingPerTriangle(lm, W, H) {
+export function facingPerTriangle(lm, W, H) {
   const f = new Float32Array(NT);
   for (let t = 0; t < NT; t++) {
     const a = TRI[3 * t], b = TRI[3 * t + 1], c = TRI[3 * t + 2];

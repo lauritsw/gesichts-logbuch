@@ -421,6 +421,18 @@ textarea.input { min-height: 140px; resize: vertical; line-height: 1.4; }
 .mkr.g-mal-rot { stroke: #ff5a4e; }
 .mkr.g-mal-braun { stroke: #a8692f; }
 .mkr.dashed { stroke-dasharray: 4 3; }
+/* Vorschläge der automatischen Erkennung: weiß gestrichelt auf dunklem Rand */
+.mkr.sug-bg { stroke: rgba(0,0,0,.7); stroke-width: 3.6px; }
+.mkr.sug { stroke: #fff; stroke-width: 2px; stroke-dasharray: 3 2.5; }
+.lg-sug { border: 2px dashed #111; background: #fff; box-sizing: border-box; }
+.sug-status { display: flex; align-items: center; gap: 8px; }
+.spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--ink); animation: spin .8s linear infinite; flex: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.sug-crop { margin: 6px 0 10px; border-radius: 14px; overflow: hidden; background: var(--seg-bg); aspect-ratio: 1 / 1; display: flex; align-items: center; justify-content: center; }
+.sug-canvas { width: 100%; height: 100%; display: block; }
+.sug-ph { padding: 20px; text-align: center; color: var(--ink-2); font-size: 14px; }
+.sug-q { margin: 0 0 10px; }
+.sug-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
 .mkr.drag { stroke-width: 3px; }
 .map-wrap svg, .me-content svg, .lp-inner svg { filter: drop-shadow(0 0 1.2px rgba(255,255,255,.95)); }
 
