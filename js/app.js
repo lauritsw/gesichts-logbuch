@@ -1380,6 +1380,8 @@ VIEWS.einstellungen = async () => {
     <div class="field-row"><div class="label">Kamera</div><div class="seg">${Object.entries(CAMERA_OPTIONS).map(([k, o]) =>
       `<button data-action="set-camera" data-v="${k}" class="${s.camera === k ? 'on' : ''}">${o.label}</button>`).join('')}</div></div>
     <p class="small muted" style="margin:6px 0 0">Hinten: schärfere Fotos mit Autofokus. Du hältst das Handy mit der Rückseite zum Gesicht, die App löst selbst aus – auf den Bildschirm schaust du erst am Ende. Umschalten geht auch bei der Aufnahme oben rechts.</p>
+    <button class="btn block" style="margin-top:12px" data-action="camtest">Kamera testen</button>
+    <p class="small muted" style="margin:6px 0 0">Prüft, welche Fotogröße das iPhone liefert. Macht mit beiden Kameras ein paar Testfotos (ca. 1 Minute); sie werden nicht gespeichert.</p>
   </section>`;
 
   h += `<section class="card"><div class="card-head"><div class="card-title">Eingaben</div></div>
@@ -1437,6 +1439,7 @@ changes.input = async (el) => { state.settings.inputs[el.dataset.key] = el.check
 changes.opt = async (el) => { state.settings[el.dataset.key] = el.checked; await saveSettings(state.settings); };
 actions['set-distance'] = async (el) => { state.settings.distance = el.dataset.v; await saveSettings(state.settings); render(); };
 actions['set-camera'] = async (el) => { state.settings.camera = el.dataset.v; await saveSettings(state.settings); render(); };
+actions.camtest = async () => { (await import('./camtest.js')).openCameraTest(); };
 actions['set-reminder'] = async (el) => { state.settings.backupReminderDays = Number(el.dataset.v); await saveSettings(state.settings); render(); };
 actions.persist = async () => {
   try { state.persisted = await navigator.storage.persist(); } catch {}

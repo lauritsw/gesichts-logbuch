@@ -402,3 +402,16 @@ textarea.input { min-height: 140px; resize: vertical; line-height: 1.4; }
 .mv-layers { margin: 4px 0 10px; }
 .mv-range { width: 100%; margin-top: 8px; accent-color: var(--ink); }
 .mv-range-labels { display: flex; justify-content: space-between; font-size: 13px; color: var(--ink-2); }
+
+/* Kameratest */
+.camtest .ct-panel {
+  position: absolute; left: 10px; right: 10px; bottom: calc(env(safe-area-inset-bottom) + 10px);
+  background: rgba(17,17,17,.94); border-radius: 18px; padding: 14px; color: #fff;
+}
+.camtest .ct-status { font-weight: 600; font-size: 15px; margin-bottom: 8px; }
+.camtest .ct-log {
+  margin: 0 0 10px; max-height: 46vh; overflow: auto; font: 11px/1.45 ui-monospace, Menlo, monospace;
+  white-space: pre-wrap; word-break: break-word; color: #ddd;
+}
+.camtest .btn { background: #fff; color: #111; border-color: #fff; }
+.camtest .btn:disabled { opacity: .45; }

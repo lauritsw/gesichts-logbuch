@@ -25,7 +25,7 @@ const VERT_PITCH = 18;      // Neigung für Fotos von unten/oben in Grad
 
 // Fotogrößen (Sensor quer), von groß nach klein. Die erste, die ankommt, wird gemerkt.
 const PHOTO_SIZES = [[4032, 3024], [4032, 2268], [3840, 2160], [3264, 2448], [2592, 1944], [1920, 1440], [1920, 1080]];
-const PHOTO_CAL_VERSION = 1;
+const PHOTO_CAL_VERSION = 2; // 2.1.1: neu einrichten (mit Wartezeit und Protokoll)
 const SHARP_RETRY = 0.5;    // Foto unschärfer als die Hälfte des Üblichen → einmal neu
 const LIGHT_BELOW = 95;     // Gesicht dunkler → Bildschirm wird hell (Frontkamera)
 const CAMERA_LABEL = { user: 'Frontkamera', environment: 'Rückkamera' };
@@ -367,28 +367,34 @@ async function runCapture(opts, resolve) {
     }
     calibrating = true;
     let best = null, tries = 0;
+    const log = [];
     try {
+      await new Promise((r) => setTimeout(r, 1200)); // Kamera erst anlaufen lassen
+      const until = performance.now() + 10000; // höchstens 10 s einrichten
+      const timed = (p) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('keine Antwort')), 5000))]);
       for (const [w, h] of PHOTO_SIZES) {
         if (!running || !imageCapture) return null;
+        if (performance.now() > until) { log.push('Zeit um'); break; }
         if (best && best.w * best.h >= w * h) break;
         if (tries >= 4) break; // höchstens 4 echte Testfotos
         let dims;
         try {
-          const b = await imageCapture.takePhoto({ imageWidth: w, imageHeight: h });
+          const b = await timed(imageCapture.takePhoto({ imageWidth: w, imageHeight: h }));
           tries++;
           dims = await blobDims(b);
-        } catch (e) { console.warn('takePhoto', w, h, e); continue; } // abgelehnt: kein Foto, zählt nicht
+        } catch (e) { log.push(`${w}×${h}: ${e?.name || ''} ${e?.message || e}`); continue; } // abgelehnt: kein Foto, zählt nicht
+        log.push(`${w}×${h} → ${dims.w}×${dims.h}`);
         if (!best || dims.w * dims.h > best.w * best.h) best = { req: [w, h], w: dims.w, h: dims.h };
         if (Math.max(dims.w, dims.h) >= 0.95 * w) break; // diese Größe kommt an → größte mögliche
       }
       if (!best && running && imageCapture) {
-        try { const d = await blobDims(await imageCapture.takePhoto()); best = { req: null, w: d.w, h: d.h }; } catch {}
+        try { const d = await blobDims(await imageCapture.takePhoto()); best = { req: null, w: d.w, h: d.h }; log.push(`ohne Größe → ${d.w}×${d.h}`); } catch (e) { log.push(`ohne Größe: ${e?.name || ''} ${e?.message || e}`); }
       }
     } finally {
       calibrating = false;
     }
     if (!running) return null;
-    const rec = { v: PHOTO_CAL_VERSION, req: best ? best.req : null, w: best?.w || 0, h: best?.h || 0, tries, at: Date.now() };
+    const rec = { v: PHOTO_CAL_VERSION, req: best ? best.req : null, w: best?.w || 0, h: best?.h || 0, tries, log, at: Date.now() };
     all[facing] = rec;
     await kvSet('photoSize', all);
     photoReq = rec.req; photoInfo = rec;
