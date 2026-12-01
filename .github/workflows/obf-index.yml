@@ -1,0 +1,41 @@
+# Holt jede Woche die Produktliste von Open Beauty Facts für die Namenssuche der App
+# (data/obf-index.json). Läuft auch sofort, wenn sich Skript oder Ablauf ändern.
+name: Produktliste aktualisieren
+
+on:
+  schedule:
+    - cron: '17 3 * * 1'   # montags 03:17 UTC
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'tools/build_obf_index.py'
+      - '.github/workflows/obf-index.yml'
+
+permissions:
+  contents: write
+  pages: write
+
+concurrency:
+  group: obf-index
+  cancel-in-progress: false
+
+jobs:
+  index:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Liste bauen
+        run: python3 tools/build_obf_index.py
+      - name: Speichern, wenn sich etwas geändert hat
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/obf-index.json
+          if git diff --cached --quiet; then echo "Keine Änderung"; exit 0; fi
+          git commit -m "Produktliste aus Open Beauty Facts aktualisiert"
+          git push
+          # Seite neu bauen lassen (Änderungen mit GITHUB_TOKEN lösen das nicht immer selbst aus)
+          curl -s -X POST -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/pages/builds" || true

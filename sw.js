@@ -2,10 +2,11 @@
 // Bei jedem Update VERSION erhöhen (gleich wie in js/version.js).
 // Fotos und Einträge liegen in IndexedDB und werden hier nie angefasst.
 
-const VERSION = '3.1.0';
+const VERSION = '3.2.0';
 const CACHE = `gl-app-${VERSION}`;
 const ORT_CACHE = 'gl-ort-1.31.1';
 const OCR_CACHE = 'gl-ocr-7.0.0';
+const DATA_CACHE = 'gl-data';
 
 const ASSETS = [
   './',
@@ -35,6 +36,7 @@ const ASSETS = [
   './js/suggest.js',
   './js/ocr.js',
   './js/textscan.js',
+  './js/prodsearch.js',
   './vendor/mediapipe/vision_bundle.js',
   './vendor/mediapipe/wasm/vision_wasm_internal.js',
   './vendor/mediapipe/wasm/vision_wasm_internal.wasm',
@@ -77,6 +79,24 @@ self.addEventListener('fetch', (event) => {
   }
 
   if (req.method !== 'GET' || url.origin !== self.location.origin) return;
+
+  // Produktliste (3.2): wird wöchentlich neu gebaut → zuerst aus dem Netz, ohne Netz die gespeicherte
+  if (url.pathname.endsWith('/data/obf-index.json')) {
+    event.respondWith((async () => {
+      const cache = await caches.open(DATA_CACHE);
+      try {
+        const res = await fetch(req, { cache: 'no-cache' });
+        if (res.ok) { cache.put(req, res.clone()).catch(() => {}); return res; }
+        const hit = await cache.match(req, { ignoreSearch: true });
+        return hit || res;
+      } catch (e) {
+        const hit = await cache.match(req, { ignoreSearch: true });
+        if (hit) return hit;
+        throw e;
+      }
+    })());
+    return;
+  }
 
   // Erkennung (Version 3): ONNX Runtime Web erst bei Bedarf laden und dann behalten –
   // eigener Speicher, der bei App-Updates nicht gelöscht wird

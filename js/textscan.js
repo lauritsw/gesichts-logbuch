@@ -108,21 +108,51 @@ export function openProductSearch(opts = {}) {
   const el = openSheet(`
     <div class="sheet-head"><button class="linkbtn" data-ps="cancel">Abbrechen</button><h2>Produkt suchen</h2><span style="width:70px"></span></div>
     ${opts.barcode ? `<div class="banner warm">Barcode ${esc(opts.barcode)} ist nicht in Open Beauty Facts. Such das Produkt über Marke und Namen.</div>` : ''}
-    <div class="row gap"><input class="input grow" type="search" enterkeyhint="search" placeholder="z. B. CeraVe Feuchtigkeitscreme" value="${esc(opts.query || '')}" data-ps-q autocomplete="off">
-      <button class="btn primary" data-ps="go">Suchen</button></div>
-    <div class="ps-photo">${photoButton('ocr-name', 'Name und Marke fotografieren', { cls: 'btn block' })}</div>
+    <input class="input" type="search" enterkeyhint="search" placeholder="Marke und Name" value="${esc(opts.query || '')}" data-ps-q autocomplete="off">
+    <p class="small muted" style="margin:6px 0 0">Marke, Name oder ein Wortteil, z. B. „CeraVe“ oder „Azelain“ – oder die Vorderseite fotografieren.</p>
+    <div class="ps-buttons"><button class="btn primary" data-ps="go">Suchen</button>${photoButton('ocr-name', 'Name fotografieren', { cls: 'btn' })}</div>
     <div class="ps-cands"></div>
     <div class="ps-results"></div>
-    <button class="btn ghost block" data-ps="manual" style="margin-top:14px">Ohne Datenbank selbst anlegen</button>`, { full: true });
+    <button class="btn ghost block" data-ps="manual" style="margin-top:14px">Ohne Datenbank selbst anlegen</button>
+    <p class="small muted ps-src" style="margin-top:10px">Daten: Open Beauty Facts · Open Database License</p>`, { full: true });
   const q = el.querySelector('[data-ps-q]');
   const results = el.querySelector('.ps-results');
   const cands = el.querySelector('.ps-cands');
   let lastQuery = '', lastAt = 0, items = [];
 
-  async function search() {
+  // Liste auf dem Gerät (Wortteile, Tippfehler, Marken); ohne Liste: Suche direkt bei Open Beauty Facts
+  let local = null;
+  const ps = import('./prodsearch.js');
+  ps.then((m) => m.loadIndex()).then((ix) => {
+    local = ix;
+    el.querySelector('.ps-src').textContent = `Produktliste aus Open Beauty Facts (${ix.n.toLocaleString('de-DE')} Produkte, Stand ${ix.at.split('-').reverse().join('.')}) · Open Database License`;
+    if (q.value.trim().length >= 2) search();
+  }).catch((e) => { console.warn('Produktliste', e); });
+
+  function itemHtml(r, i) {
+    return `<button class="ps-item" data-pick="${i}">
+        ${r.image ? `<img src="${esc(r.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}
+        <div><strong>${esc(r.name || 'ohne Namen')}</strong><div class="small muted">${esc(r.brand || '')}${r.brand ? ' · ' : ''}${(r.ingredientsText || r.ing) ? 'mit Inhaltsstoffen' : 'ohne Inhaltsstoffliste'}</div></div>
+      </button>`;
+  }
+
+  async function search({ typing = false } = {}) {
     const term = q.value.trim();
-    if (term.length < 2) { toast('Bitte Marke oder Namen eingeben'); return; }
-    if (term === lastQuery && Date.now() - lastAt < 8000) return; // Open Beauty Facts erlaubt nur 10 Suchen pro Minute
+    if (term.length < 2) { if (!typing) toast('Bitte Marke oder Namen eingeben'); results.innerHTML = ''; return; }
+    if (local) {
+      const m = await ps;
+      const r = m.searchIndex(term);
+      items = r.items;
+      if (!items.length) {
+        results.innerHTML = '<p class="hint">Nichts gefunden. Weniger Wörter probieren, z. B. nur die Marke oder einen Wortteil.</p>';
+        return;
+      }
+      results.innerHTML = `<p class="small muted">${r.exact ? `${r.all} Treffer` : 'Keine genauen Treffer – ähnliche'}${r.all > items.length ? ` (die ersten ${items.length}, genauer suchen für weniger)` : ''} – das passende Produkt antippen:</p>
+        <div class="ps-list">${items.map(itemHtml).join('')}</div>`;
+      return;
+    }
+    if (typing) return; // Open Beauty Facts direkt nur auf Knopfdruck (höchstens 10 Suchen pro Minute)
+    if (term === lastQuery && Date.now() - lastAt < 8000) return;
     lastQuery = term; lastAt = Date.now();
     q.blur();
     results.innerHTML = statusHtml('Suche in Open Beauty Facts …');
@@ -138,11 +168,10 @@ export function openProductSearch(opts = {}) {
       return;
     }
     results.innerHTML = `<p class="small muted">${items.length} Treffer – das passende Produkt antippen:</p>
-      <div class="ps-list">${items.map((r, i) => `<button class="ps-item" data-pick="${i}">
-        ${r.image ? `<img src="${esc(r.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '<div class="ps-noimg"></div>'}
-        <div><strong>${esc(r.name || 'ohne Namen')}</strong><div class="small muted">${esc(r.brand || '')}${r.brand ? ' · ' : ''}${r.ingredientsText ? 'mit Inhaltsstoffen' : 'ohne Inhaltsstoffliste'}</div></div>
-      </button>`).join('')}</div>`;
+      <div class="ps-list">${items.map(itemHtml).join('')}</div>`;
   }
+  let typeTimer = null;
+  q.addEventListener('input', () => { clearTimeout(typeTimer); typeTimer = setTimeout(() => search({ typing: true }), 180); });
 
   el.addEventListener('click', async (e) => {
     const c = e.target.closest('[data-cand]');
@@ -154,23 +183,36 @@ export function openProductSearch(opts = {}) {
     }
     const pick = e.target.closest('[data-pick]');
     if (pick) {
-      const r = items[Number(pick.dataset.pick)];
+      let r = items[Number(pick.dataset.pick)];
+      if (r.ing !== undefined) {
+        // aus der Liste: Inhaltsstoffe und Produktart bei Open Beauty Facts nachladen
+        pick.disabled = true;
+        pick.querySelector('.small').textContent = 'wird geladen …';
+        try {
+          const { lookupOpenBeautyFacts } = await import('./barcode.js');
+          const d = await lookupOpenBeautyFacts(r.code);
+          r = d.found ? { ...d, name: d.name || r.name, brand: d.brand || r.brand, code: r.code } : { name: r.name, brand: r.brand, code: r.code, ingredientsText: '' };
+        } catch (err) {
+          console.warn(err);
+          r = { name: r.name, brand: r.brand, code: r.code, ingredientsText: '', offline: true };
+        }
+      }
       closeSheet();
       opts.onPick?.({
-        name: r.name, brand: r.brand, ingredientsText: r.ingredientsText, type: r.type,
+        name: r.name, brand: r.brand, ingredientsText: r.ingredientsText, type: r.type || '',
         barcode: opts.barcode || r.code || '', source: 'Open Beauty Facts (Suche)',
       }, r.ingredientsText
         ? { text: 'Über die Suche aus Open Beauty Facts übernommen. Bitte mit der Verpackung vergleichen – andere Größen oder Versionen können abweichen.' }
-        : { warm: true, text: 'Produkt gefunden, aber ohne Inhaltsstoffliste. Bitte die Liste fotografieren.' });
+        : { warm: true, text: r.offline ? 'Inhaltsstoffe konnten gerade nicht geladen werden (keine Verbindung). Bitte die Liste fotografieren.' : 'Produkt gefunden, aber ohne Inhaltsstoffliste. Bitte die Liste fotografieren.' });
       return;
     }
     const b = e.target.closest('[data-ps]');
     if (!b) return;
     if (b.dataset.ps === 'cancel') closeSheet();
-    if (b.dataset.ps === 'go') search();
+    if (b.dataset.ps === 'go') { q.blur(); search(); }
     if (b.dataset.ps === 'manual') { closeSheet(); opts.onManual?.(); }
   });
-  q.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); search(); } });
+  q.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); q.blur(); search(); } });
   el.addEventListener('change', async (e) => {
     const inp = e.target.closest('input[data-photo]');
     if (!inp?.files?.[0]) return;

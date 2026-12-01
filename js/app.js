@@ -1238,9 +1238,10 @@ VIEWS.produkte = async () => {
   const counts = countUsage(sessions);
   const list = sortProducts(products.filter((p) => !p.archived), counts);
   let h = `<h1 class="page-title">Produkte</h1>
-    <div class="row gap" style="margin-bottom:14px">
-      <button class="btn primary grow" data-action="scan">Barcode scannen</button>
-      <button class="btn grow" data-action="prod-new">Manuell anlegen</button>
+    <div class="add-bar">
+      <button class="btn primary" data-action="scan">Barcode scannen</button>
+      <button class="btn" data-action="prod-search">Name suchen</button>
+      <button class="btn" data-action="prod-new">Manuell anlegen</button>
     </div>`;
   if (!list.length) {
     return h + `<div class="card empty-state"><div class="big">Noch keine Produkte</div>
@@ -1276,6 +1277,7 @@ actions['prod-open'] = async (el) => {
   if (p) openProductEditor(p);
 };
 actions.scan = () => openScanner();
+actions['prod-search'] = () => openSearchFor({});
 
 function ingredientPreview(text, conc) {
   const list = parseIngredients(text);
@@ -1445,10 +1447,8 @@ async function openScanner() {
       <div class="scan-status">Barcode in den Rahmen halten</div>
       <div class="row gap"><input class="input grow" inputmode="numeric" placeholder="oder Nummer eintippen" data-s-input>
         <button class="btn primary" data-s="manual">OK</button></div>
-      <div class="row gap" style="margin-top:10px">
-        <button class="btn ghost grow" data-s="search" style="color:#fff;border-color:#666">Nach Namen suchen</button>
-        <button class="btn ghost grow" data-s="none" style="color:#fff;border-color:#666">Ohne Barcode anlegen</button>
-      </div>
+      <button class="btn ghost block" data-s="search" style="margin-top:10px;color:#fff;border-color:#666">Nach Namen suchen</button>
+      <button class="btn ghost block" data-s="none" style="margin-top:8px;color:#fff;border-color:#666">Ohne Barcode anlegen</button>
     </div>`;
   document.body.appendChild(root);
   document.body.classList.add('no-scroll');

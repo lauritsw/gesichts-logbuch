@@ -14,6 +14,8 @@ Version 2: Gesichtskarte aus allen Winkeln, Belichtungsausgleich, Rötung (Grund
 
 3.1: Inhaltsstoffliste per Foto (Texterkennung Tesseract.js auf dem Gerät, Liste wird automatisch gefunden und eingesetzt, Zeilen an-/abwählbar). Wird ein Barcode nicht gefunden, Suche in Open Beauty Facts über Marke und Namen – auch per Foto von der Vorderseite.
 
+3.2: Produktsuche auf dem Gerät über eine Namensliste aus Open Beauty Facts (Marken, Wortteile, Tippfehler, deutsch/englische Wirkstoffnamen); die Liste baut die GitHub Action „Produktliste aktualisieren“ jede Woche neu (`tools/build_obf_index.py` → `data/obf-index.json`, ODbL). Drei Knöpfe bei Produkte, Rückfragen erscheinen über Foto- und Kartenansicht.
+
 ## Ordner
 
 | Pfad | Inhalt |
@@ -26,6 +28,7 @@ Version 2: Gesichtskarte aus allen Winkeln, Belichtungsausgleich, Rötung (Grund
 | `js/facemesh-data.js` | UV-Koordinaten und Dreiecke des MediaPipe-Standardgesichts (Apache-2.0) |
 | `models/` | `face_landmarker.task` (siehe unten) und `pickel-v1.onnx` (Erkennungsmodell, Version 3) |
 | `vendor/ort/` | ONNX Runtime Web 1.31.1 (MIT), nur WebAssembly |
+| `data/`, `tools/`, `.github/workflows/` | Produktliste aus Open Beauty Facts (ODbL) und wöchentlicher Ablauf, der sie baut |
 | `vendor/tesseract/` | Tesseract.js 7.0.0 mit Core und englischen Sprachdaten (Apache-2.0) |
 
 ## Gesichtsmodell
