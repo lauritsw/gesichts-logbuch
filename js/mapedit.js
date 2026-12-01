@@ -162,7 +162,7 @@ export async function openMapEditor(opts) {
   }
 
   async function reload() {
-    const all = await db.getAll('pimples');
+    const all = opts.loadPimples ? await opts.loadPimples() : await db.getAll('pimples');
     const { active, marks } = opts.pimplesAt(all, date);
     items = [...marks, ...active];
     try { sugs = opts.loadSuggestions ? await opts.loadSuggestions() : []; } catch { sugs = []; }

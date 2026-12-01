@@ -118,6 +118,22 @@ export async function del(store, key) {
   return txDone(tx);
 }
 
+// Sitzungen (Datum_Tageszeit), zu denen es noch Fotos gibt – ohne die Fotos selbst zu laden
+export async function photoSessionIds() {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const out = new Set();
+    const req = db.transaction('photos').objectStore('photos').index('session').openKeyCursor(null, 'nextunique');
+    req.onsuccess = () => {
+      const c = req.result;
+      if (!c) { resolve(out); return; }
+      out.add(c.key);
+      c.continue();
+    };
+    req.onerror = () => reject(req.error);
+  });
+}
+
 // Schlüssel-Wert-Speicher für Einstellungen und Kleinkram
 export async function kvGet(key, fallback = null) {
   const row = await get('kv', key);

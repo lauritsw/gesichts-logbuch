@@ -86,8 +86,23 @@ async function mapImage(map) {
   return img;
 }
 
+// Es zählt nur, was zu noch vorhandenen Fotos gehört: Sind die Fotos einer Sitzung gelöscht,
+// fallen ihre Karte, die dort zuerst markierten Pickel/Male und ihre Messungen aus allem heraus.
 export async function allMaps() {
-  return (await db.getAll('maps')).filter((m) => m.blob && m.version === MAP_VERSION).sort(byTime);
+  const [maps, sids] = await Promise.all([db.getAll('maps'), db.photoSessionIds()]);
+  for (const m of maps) if (!sids.has(m.sessionId)) db.del('maps', m.sessionId).catch(() => {}); // Fotos gelöscht → Karte weg
+  return maps.filter((m) => m.blob && m.version === MAP_VERSION && sids.has(m.sessionId)).sort(byTime);
+}
+
+export function firstSessionHasPhotos(sids, p) {
+  if (!p.firstDate) return true;
+  if (p.firstSlot) return sids.has(`${p.firstDate}_${p.firstSlot}`);
+  return sids.has(`${p.firstDate}_morgen`) || sids.has(`${p.firstDate}_abend`);
+}
+
+export async function loadPimples() {
+  const [all, sids] = await Promise.all([db.getAll('pimples'), db.photoSessionIds()]);
+  return all.filter((p) => firstSessionHasPhotos(sids, p));
 }
 
 // ---------------------------------------------------------------------------
@@ -302,7 +317,14 @@ export function markKind(m) {
 // Pickelmale nachmessen (Morgenkarten bevorzugt, weil die Haut dann am ruhigsten ist)
 export async function updateMarks(pimples, maps) {
   const changed = [];
+  const have = new Set(maps.map((m) => m.sessionId));
   for (const p of pimples) {
+    // Messungen von Karten, deren Fotos gelöscht sind, zählen nicht mehr
+    if (p.marks && Object.keys(p.marks).some((k) => !have.has(k))) {
+      for (const k of Object.keys(p.marks)) if (!have.has(k)) delete p.marks[k];
+      await db.put('pimples', p);
+      changed.push(p.id);
+    }
     if (p.deleted || !p.healedDate || p.fadedDate) continue;
     let after = maps.filter((m) => m.date >= p.healedDate && m.slot === 'morgen');
     if (!after.length) after = maps.filter((m) => m.date >= p.healedDate);
@@ -609,7 +631,7 @@ function fmtShort(s) { const [, m, d] = s.split('-').map(Number); return `${d}.$
 
 export async function computeReport() {
   const [maps, pimples, sessions, products, days, feelings] = await Promise.all([
-    allMaps(), db.getAll('pimples'), db.getAll('sessions'), db.getAll('products'), db.getAll('days'), db.getAll('feelings'),
+    allMaps(), loadPimples(), db.getAll('sessions'), db.getAll('products'), db.getAll('days'), db.getAll('feelings'),
   ]);
   const vec = await chromoVectors(maps);
   const mornings = maps.filter((m) => m.slot === 'morgen');

@@ -9,7 +9,7 @@ import { uid } from './util.js';
 import { UV, TRI } from './facemesh-data.js';
 import { loadPhotoCanvas, facingPerTriangle, measureSpot, blobToImageData } from './facemap.js';
 import { DETECT_MODEL, detectCanvas, loadDetector } from './detect.js';
-import { ensureMap, zoneAt, pimplesAt, markKind } from './analysis.js';
+import { ensureMap, zoneAt, pimplesAt, markKind, loadPimples } from './analysis.js';
 import { loadSettings } from './settings.js';
 
 const NT = TRI.length / 3;
@@ -159,7 +159,7 @@ export function ensureSuggestions(sid, { force = false, onStatus = null } = {}) 
     }
 
     // 3) Schon Bekanntes weglassen
-    const [pimples, allSug] = await Promise.all([db.getAll('pimples'), db.getAll('suggestions')]);
+    const [pimples, allSug] = await Promise.all([loadPimples(), db.getAll('suggestions')]);
     const { active, marks } = pimplesAt(pimples, date);
     const known = [...active, ...marks];
     const rejected = allSug.filter((s) => s.status === 'abgelehnt' && s.sessionId !== sid && dayDiff(s.date, date) >= 0 && dayDiff(s.date, date) <= 3);
@@ -211,6 +211,15 @@ export function ensureSuggestions(sid, { force = false, onStatus = null } = {}) 
 }
 
 export function isRunning(sid) { return running.has(sid); }
+
+// Fotos gelöscht: Vorschläge zu diesen Fotos und ggf. den Lauf der Sitzung entfernen
+export async function forgetPhoto(photoId, sid) {
+  const list = await db.getAllByIndex('suggestions', 'session', sid);
+  const left = await db.getAllByIndex('photos', 'session', sid);
+  for (const s of list) if (s.photoId === photoId || !left.length) await db.del('suggestions', s.id);
+  const runs = (await db.kvGet('detectRuns', {})) || {};
+  if (runs[sid]) { delete runs[sid]; await db.kvSet('detectRuns', runs); }
+}
 
 export async function openSuggestions(sid) {
   const list = await db.getAllByIndex('suggestions', 'session', sid);
@@ -280,7 +289,8 @@ export function confidenceText(score) {
 
 // Wie oft lag die Erkennung richtig? (für die Auswertung)
 export async function suggestionStats() {
-  const all = await db.getAll('suggestions');
+  const [all0, sids] = await Promise.all([db.getAll('suggestions'), db.photoSessionIds()]);
+  const all = all0.filter((s) => sids.has(s.sessionId)); // Fotos gelöscht → zählt nicht mehr
   const out = { pickel: { ja: 0, anders: 0, nein: 0 }, pickelmal: { ja: 0, anders: 0, nein: 0 }, offen: 0 };
   for (const s of all) {
     if (s.status === 'offen') { out.offen++; continue; }

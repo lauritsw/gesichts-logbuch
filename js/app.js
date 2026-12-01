@@ -506,7 +506,7 @@ actions['photo-view'] = async (el) => {
     `${fmtDayShort(p.date)} ${SLOT_LABEL[p.slot]}, ${fmtTime(p.takenAt)} Uhr`,
     m.camera ? (m.camera === 'environment' ? 'Rückkamera' : 'Frontkamera') : null,
     m.photoW ? `Foto ${m.photoW}×${m.photoH}${m.crop ? `, Gesicht ${p.width}×${p.height}` : ''}` : (p.width ? `${p.width}×${p.height}` : null),
-    m.method === 'takePhoto' ? 'Kamerafoto' : 'Videobild',
+    m.method === 'takePhoto' ? 'Kamerafoto' : m.method === 'frame-hires' ? 'Videobild, volle Größe' : 'Videobild',
     m.sharpness != null ? `Schärfe ${Math.round(m.sharpness)}${m.sharpnessRef ? ` (üblich ${Math.round(m.sharpnessRef)})` : ''}${m.retried ? ', einmal wiederholt' : ''}` : null,
     m.manual ? 'manuell ausgelöst' : (m.autoGuided ? 'automatisch ausgelöst' : null),
     m.yaw != null ? `Drehung ${m.yaw}°, Neigung ${Math.round((m.pitch - (m.pitchRef || 0)) * 10) / 10}°, Abstand ${m.faceSize}` : null,
@@ -544,6 +544,13 @@ actions['photo-view'] = async (el) => {
     if (b.dataset.v === 'del') {
       if (await confirmDialog('Dieses Foto löschen?', { ok: 'Löschen', danger: true })) {
         await db.del('photos', p.id);
+        // Was aus dem Foto berechnet wurde, zählt nicht mehr: Vorschläge weg; ohne weitere Fotos
+        // der Sitzung auch die Karte (Pickel dieser Sitzung fallen über loadPimples heraus)
+        try {
+          const left = await db.getAllByIndex('photos', 'session', p.sessionId);
+          if (!left.length) await db.del('maps', p.sessionId);
+          await (await import('./suggest.js')).forgetPhoto(p.id, p.sessionId);
+        } catch (e) { console.warn(e); }
         shut();
         render();
       }
@@ -803,7 +810,7 @@ async function mapCardHtml(date, slot, photos, ctx) {
       <button class="btn small block" data-action="map-retry" data-sid="${s}">Erneut berechnen</button></section>`;
   }
   const an = await import('./analysis.js');
-  const [maps, pimples] = await Promise.all([an.allMaps(), db.getAll('pimples')]);
+  const [maps, pimples] = await Promise.all([an.allMaps(), an.loadPimples()]);
   await an.updateMarks(pimples, maps);
   const { active, marks } = an.pimplesAt(pimples, date);
   const ir = an.irritationForMap(maps, map);
@@ -843,7 +850,7 @@ actions['map-edit'] = async (el) => {
   const url = URL.createObjectURL(map.blob);
   await me.openMapEditor({
     sid: sidv, date: map.date, slot: map.slot, mapUrl: url,
-    zoneAt: an.zoneAt, pimplesAt: an.pimplesAt,
+    zoneAt: an.zoneAt, pimplesAt: an.pimplesAt, loadPimples: an.loadPimples,
     loadSuggestions: async () => (state.settings.detect === false ? [] : (await import('./suggest.js')).openSuggestions(sidv)),
     onSuggestion: (x, refresh) => openSuggestionReview(sidv, { startId: x.id, onDone: refresh }),
     onEdit: (p, refresh) => openPimpleSheet(p, { date: map.date, onDone: refresh }),
@@ -967,7 +974,7 @@ async function openMapViewer(startSid) {
   const start = await db.get('maps', startSid);
   if (!start?.blob) return;
   const all = await an.allMaps();
-  await an.updateMarks(await db.getAll('pimples'), all);
+  await an.updateMarks(await an.loadPimples(), all);
   const maps = all.filter((m) => m.slot === start.slot);
   let idx = Math.max(0, maps.findIndex((m) => m.sessionId === startSid));
   let layer = 'pickel';
@@ -989,7 +996,7 @@ async function openMapViewer(startSid) {
     v.querySelector('.mv-title').textContent = `${fmtDay(m.date)} · ${SLOT_LABEL[m.slot]}`;
     if (url) URL.revokeObjectURL(url);
     url = URL.createObjectURL(m.blob);
-    const pimples = await db.getAll('pimples');
+    const pimples = await an.loadPimples();
     let fig, info;
     if (layer === 'pickel') {
       const { active, marks } = an.pimplesAt(pimples, m.date);
