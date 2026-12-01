@@ -17,6 +17,18 @@ def clean(s, n=90):
     return s[:n]
 
 
+def marke(r):
+    # „brands“ ist im Export von Open Beauty Facts oft leer – dann die Marken-Tags oder den Markeninhaber nehmen
+    b = (r.get('brands') or '').split(',')[0].strip()
+    if not b:
+        tag = (r.get('brands_tags') or '').split(',')[0].strip()
+        tag = tag.split(':', 1)[-1] if ':' in tag else tag
+        b = ' '.join(w[:1].upper() + w[1:] for w in tag.replace('-', ' ').split())
+    if not b:
+        b = (r.get('brand_owner') or '').split(',')[0].strip()
+    return clean(b, 40)
+
+
 def main():
     req = urllib.request.Request(SRC, headers={'User-Agent': 'Skincare-Logbuch/1 (github.com/lauritsw/gesichts-logbuch)'})
     rows, seen = [], set()
@@ -24,12 +36,18 @@ def main():
         raw = gzip.GzipFile(fileobj=res) if SRC.endswith('.gz') else res
         text = io.TextIOWrapper(raw, encoding='utf-8', errors='replace', newline='')
         reader = csv.DictReader(text, delimiter='\t', quoting=csv.QUOTE_NONE)
+        fields = reader.fieldnames or []
+        print('Spalten mit Marke/Name:', [f for f in fields if 'brand' in f or 'name' in f])
+        shown = 0
         for r in reader:
             code = (r.get('code') or '').strip()
             if not code or code in seen:
                 continue
             name = clean(r.get('product_name') or r.get('generic_name'))
-            brand = clean((r.get('brands') or '').split(',')[0], 40)
+            brand = marke(r)
+            if shown < 3 and (r.get('product_name') or '').strip():
+                print('Beispiel:', {k: r.get(k) for k in ('code', 'product_name', 'brands', 'brands_tags', 'brand_owner') if k in r})
+                shown += 1
             if not name and not brand:
                 continue
             seen.add(code)
@@ -37,6 +55,8 @@ def main():
             rows.append([code, name, brand, ing])
     if len(rows) < 1000 and not os.environ.get('OBF_TEST'):
         raise SystemExit(f'Nur {len(rows)} Produkte – Export vermutlich kaputt, Liste bleibt unverändert')
+    with_brand = sum(1 for r in rows if r[2])
+    print(f'Mit Marke: {with_brand} von {len(rows)}')
     rows.sort(key=lambda r: (r[2].lower(), r[1].lower()))
     out = {
         'v': 1, 'at': time.strftime('%Y-%m-%d'), 'n': len(rows),
