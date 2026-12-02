@@ -39,7 +39,6 @@ export const DEFAULT_SETTINGS = {
   detect: true,        // Version 3: Pickel nach jeder Fotoserie vorschlagen
   detectMarks: true,   // auch Pickelmale vorschlagen (strengere Schwelle)
   backupReminderDays: 7,
-  slotSwitchHour: 14,
 };
 
 function merge(base, over) {

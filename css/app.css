@@ -9,6 +9,7 @@
   --accent-soft: #f2f2f5;
   --seg-bg: #f0f0f3;
   --seg-on: #ffffff;
+  --tile-part: #d2d2d7;
   --warm: #c4472b;
   --warm-soft: #fdf1ec;
   --gold: #c98b12;
@@ -33,6 +34,7 @@
     --accent-soft: #2c2c2e;
     --seg-bg: #2c2c2e;
     --seg-on: #636366;
+    --tile-part: #545458;
     --warm: #f0997a;
     --warm-soft: #3d2620;
     --gold: #f0c24f;
@@ -114,6 +116,42 @@ h1, h2, h3 { margin: 0; font-weight: 600; }
   display: inline-flex; align-items: center; justify-content: center; font-size: 22px; line-height: 1; color: var(--ink);
 }
 .iconbtn:disabled { opacity: .35; }
+
+/* ---------- Wochenleiste (3.4) ---------- */
+.daynav + .wnav { margin-top: -4px; }
+.wnav { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 6px; }
+.wnav .iconbtn { width: 36px; height: 36px; border-radius: 18px; font-size: 20px; }
+.wlabel { flex: 1; text-align: center; font-size: 15px; font-weight: 600; color: var(--ink-2); }
+.weeks {
+  position: relative; display: flex; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory;
+  -webkit-overflow-scrolling: touch; scrollbar-width: none; margin: 0 -16px 12px; overscroll-behavior-x: contain;
+}
+.weeks::-webkit-scrollbar { display: none; }
+.week {
+  flex: 0 0 100%; scroll-snap-align: start; scroll-snap-stop: always;
+  display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; padding: 9px 16px 2px;
+}
+.wday { position: relative; display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 4px 0 7px; border-radius: 16px; }
+.wday.sel { background: var(--accent-soft); }
+.wday.today::before {
+  content: ''; position: absolute; top: -8px; left: 50%; margin-left: -5px;
+  border-left: 5px solid transparent; border-right: 5px solid transparent; border-top: 6px solid var(--ink);
+}
+.wday.future { opacity: .35; }
+.wnum { border: 0; background: none; padding: 2px 0 0; width: 100%; display: flex; flex-direction: column; align-items: center; line-height: 1.15; }
+.wnum span { font-size: 12px; font-weight: 500; color: var(--ink-2); }
+.wnum b { font-size: 18px; font-weight: 600; }
+.wday.today .wnum span { color: var(--ink); font-weight: 700; }
+.wtile {
+  width: 34px; height: 28px; padding: 0; border-radius: 9px; border: 1.5px solid var(--line); background: var(--card);
+  color: var(--ink-2); display: grid; place-items: center;
+}
+.wtile svg { width: 16px; height: 16px; }
+.wtile.part { background: var(--tile-part); border-color: var(--tile-part); color: var(--ink); }
+.wtile.full { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.wtile.on { box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px var(--ink); }
+.wday.sel .wtile.on { box-shadow: 0 0 0 2px var(--accent-soft), 0 0 0 3.5px var(--ink); }
+.wtile:disabled, .wnum:disabled { cursor: default; }
 
 /* ---------- Segmente / Chips ---------- */
 .seg { display: flex; background: var(--seg-bg); border-radius: 12px; padding: 3px; gap: 3px; }

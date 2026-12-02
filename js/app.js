@@ -6,7 +6,7 @@
 
 import * as db from './db.js';
 import {
-  esc, uid, todayStr, addDays, fmtDay, fmtDayShort, fmtDateTime, fmtTime, fmtBytes,
+  esc, uid, todayStr, slotNow, addDays, mondayOf, fmtWeek, daysBetween, fmtDay, fmtDayShort, fmtDateTime, fmtTime, fmtBytes,
   toast, openSheet, closeSheet, confirmDialog, makeThumb, blobUrl, swapUrlGeneration, isStandalone, median,
 } from './util.js';
 import { parseIngredients, TAG_LABELS } from './inci.js';
@@ -71,9 +71,7 @@ async function toJpeg(blob) {
   }
 }
 
-function autoSlotNow() {
-  return new Date().getHours() < (state.settings?.slotSwitchHour ?? 14) ? 'morgen' : 'abend';
-}
+function autoSlotNow() { return slotNow(); } // 4–16 Uhr Morgens, 16–4 Uhr Abends (des Vortags)
 
 // ---------------------------------------------------------------------------
 // Daten
@@ -212,7 +210,9 @@ async function render({ keepScroll = true } = {}) {
   }
   if (seq !== renderSeq) return;
   const y = window.scrollY;
+  const prevWeeks = weeksPosition();
   view.innerHTML = html;
+  setupWeeks(prevWeeks);
   window.scrollTo(0, keepScroll ? y : 0);
   setTimeout(revokeOld, 1000);
 }
@@ -289,11 +289,8 @@ VIEWS.heute = async () => {
 
   let h = await bannersHtml();
 
-  h += `<div class="daynav">
-    <button class="iconbtn" data-action="day-prev" aria-label="Vorheriger Tag">‹</button>
-    <h1>${esc(fmtDay(date))}</h1>
-    <button class="iconbtn" data-action="day-next" aria-label="Nächster Tag" ${date >= today ? 'disabled' : ''}>›</button>
-  </div>`;
+  h += `<div class="daynav"><h1>${esc(fmtDay(date))}</h1></div>`;
+  h += await weekStripHtml(date, slot, sessions, settings);
   if (date !== today) h += `<div style="text-align:center;margin:-6px 0 10px"><button class="linkbtn" data-action="day-today">Zu heute springen</button></div>`;
 
   h += `<div class="seg big">${['morgen', 'abend'].map((s) =>
@@ -392,6 +389,95 @@ VIEWS.heute = async () => {
   return h;
 };
 
+// ---------- Wochenleiste ----------
+// Montag bis Sonntag, je Tag zwei Kacheln (Morgens/Abends): schwarz = alle Fotos,
+// grau = etwas eingetragen (einzelne Fotos, Pflege oder Hautgefühl), leer = nichts.
+// Wischen oder Pfeile blättern wochenweise.
+const WEEK_LETTERS = ['M', 'D', 'M', 'D', 'F', 'S', 'S'];
+const TILE_LABEL = { full: 'alle Fotos', part: 'etwas eingetragen', empty: 'nichts eingetragen' };
+const SLOT_ICON = {
+  morgen: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></svg>',
+  abend: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>',
+};
+
+async function weekStripHtml(date, slot, sessions, settings) {
+  const today = todayStr();
+  const [photoCounts, feelings] = await Promise.all([db.photoCountsBySession(), db.getAll('feelings')]);
+  const nAngles = Math.max(1, enabledAngles(settings).length);
+  const status = new Map();
+  let first = today;
+  const note = (k, d, st) => { if (status.get(k) !== 'full') status.set(k, st); if (d < first) first = d; };
+  for (const [k, n] of photoCounts) note(k, k.slice(0, 10), n >= nAngles ? 'full' : 'part');
+  for (const s of sessions) if (s.products?.length) note(s.id, s.date, 'part');
+  for (const f of feelings) if (f.date && f.slot) note(sid(f.date, f.slot), f.date, 'part');
+
+  // Wochen: ab der ersten Eintragung (mindestens 3 Wochen zurück) bis zur aktuellen, höchstens 2 Jahre
+  const lastWeek = mondayOf(today), curWeek = mondayOf(date);
+  let start = mondayOf([first, addDays(today, -21), date].sort()[0]);
+  if (daysBetween(start, lastWeek) > 7 * 103) start = [addDays(lastWeek, -7 * 103), curWeek].sort()[0];
+  let weeks = '';
+  for (let w = start; w <= lastWeek; w = addDays(w, 7)) {
+    let days = '';
+    for (let i = 0; i < 7; i++) {
+      const d = addDays(w, i), future = d > today, sel = d === date;
+      const tiles = ['morgen', 'abend'].map((s) => {
+        const st = status.get(sid(d, s)) || 'empty';
+        return `<button class="wtile ${st}${sel && s === slot ? ' on' : ''}" data-action="pick" data-date="${d}" data-slot="${s}"${future ? ' disabled' : ''}
+          aria-label="${esc(fmtDay(d))}, ${SLOT_LABEL[s]}: ${TILE_LABEL[st]}">${SLOT_ICON[s]}</button>`;
+      }).join('');
+      days += `<div class="wday${sel ? ' sel' : ''}${d === today ? ' today' : ''}${future ? ' future' : ''}">
+        <button class="wnum" data-action="pick" data-date="${d}"${future ? ' disabled' : ''} aria-label="${esc(fmtDay(d))}"><span>${WEEK_LETTERS[i]}</span><b>${Number(d.slice(8))}</b></button>${tiles}</div>`;
+    }
+    weeks += `<div class="week${w === curWeek ? ' cur' : ''}" data-w="${w}" data-label="${esc(fmtWeek(w))}">${days}</div>`;
+  }
+  return `<div class="wnav">
+      <button class="iconbtn" data-action="week-scroll" data-dir="-1" aria-label="Vorherige Woche">‹</button>
+      <span class="wlabel">${esc(fmtWeek(curWeek))}</span>
+      <button class="iconbtn" data-action="week-scroll" data-dir="1" aria-label="Nächste Woche">›</button>
+    </div>
+    <div class="weeks" data-sel="${date}_${slot}">${weeks}</div>`;
+}
+
+// Welche Woche gerade zu sehen ist (bleibt beim Neuzeichnen stehen, solange derselbe Tag gewählt ist)
+function weeksPosition() {
+  const wk = view.querySelector('.weeks');
+  if (!wk) return null;
+  const i = Math.round(wk.scrollLeft / Math.max(1, wk.clientWidth));
+  return { sel: wk.dataset.sel, w: wk.children[i]?.dataset.w };
+}
+function setupWeeks(prev) {
+  const wk = view.querySelector('.weeks');
+  if (!wk) return;
+  const pages = [...wk.children];
+  let target = wk.querySelector('.week.cur');
+  if (prev && prev.sel === wk.dataset.sel) target = pages.find((p) => p.dataset.w === prev.w) || target;
+  if (target) wk.scrollLeft = target.offsetLeft;
+  const label = view.querySelector('.wlabel'), [bp, bn] = view.querySelectorAll('.wnav .iconbtn');
+  const upd = () => {
+    const i = Math.max(0, Math.min(pages.length - 1, Math.round(wk.scrollLeft / Math.max(1, wk.clientWidth))));
+    if (label) label.textContent = pages[i].dataset.label;
+    if (bp) bp.disabled = i <= 0;
+    if (bn) bn.disabled = i >= pages.length - 1;
+  };
+  upd();
+  wk.addEventListener('scroll', upd, { passive: true });
+}
+actions['week-scroll'] = (el) => {
+  const wk = view.querySelector('.weeks');
+  if (wk) wk.scrollBy({ left: Number(el.dataset.dir) * wk.clientWidth, behavior: 'smooth' });
+};
+actions.pick = (el) => {
+  const d = el.dataset.date;
+  if (!d || d > todayStr()) return;
+  state.date = d;
+  state.autoDate = d === todayStr();
+  if (el.dataset.slot) {
+    state.slot = el.dataset.slot;
+    state.autoSlot = state.autoDate && state.slot === autoSlotNow();
+  }
+  render();
+};
+
 actions['day-prev'] = () => { state.date = addDays(state.date, -1); state.autoDate = false; render(); };
 actions['day-next'] = () => {
   if (state.date >= todayStr()) return;
@@ -399,7 +485,7 @@ actions['day-next'] = () => {
   state.autoDate = state.date === todayStr();
   render();
 };
-actions['day-today'] = () => { state.date = todayStr(); state.autoDate = true; render(); };
+actions['day-today'] = () => { state.date = todayStr(); state.autoDate = true; state.slot = autoSlotNow(); state.autoSlot = true; render(); };
 actions.slot = (el) => { state.slot = el.dataset.slot; state.autoSlot = false; render(); };
 
 actions['day-set'] = async (el) => {

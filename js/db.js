@@ -134,6 +134,22 @@ export async function photoSessionIds() {
   });
 }
 
+// Anzahl Fotos je Sitzung (nur Schlüssel, ohne die Fotos zu laden)
+export async function photoCountsBySession() {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const out = new Map();
+    const req = db.transaction('photos').objectStore('photos').index('session').openKeyCursor();
+    req.onsuccess = () => {
+      const c = req.result;
+      if (!c) { resolve(out); return; }
+      out.set(c.key, (out.get(c.key) || 0) + 1);
+      c.continue();
+    };
+    req.onerror = () => reject(req.error);
+  });
+}
+
 // Schlüssel-Wert-Speicher für Einstellungen und Kleinkram
 export async function kvGet(key, fallback = null) {
   const row = await get('kv', key);

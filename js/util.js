@@ -17,7 +17,18 @@ export function dateStr(d = new Date()) {
   const y = d.getFullYear(), m = String(d.getMonth() + 1).padStart(2, '0'), day = String(d.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
 }
-export function todayStr() { return dateStr(new Date()); }
+// Ein Logbuch-Tag geht von 4 Uhr bis 4 Uhr: Bis 4 Uhr nachts zählt noch der Vortag (3.4).
+export const DAY_START_HOUR = 4;
+export const EVENING_HOUR = 16; // 4–16 Uhr Morgens, 16–4 Uhr Abends
+export function todayStr() {
+  const d = new Date();
+  if (d.getHours() < DAY_START_HOUR) d.setDate(d.getDate() - 1);
+  return dateStr(d);
+}
+export function slotNow() {
+  const h = new Date().getHours();
+  return h >= DAY_START_HOUR && h < EVENING_HOUR ? 'morgen' : 'abend';
+}
 export function parseDate(s) { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d, 12); }
 export function addDays(s, n) { const d = parseDate(s); d.setDate(d.getDate() + n); return dateStr(d); }
 export function daysBetween(a, b) { return Math.round((parseDate(b) - parseDate(a)) / 86400000); }
@@ -32,6 +43,16 @@ export function fmtDay(s) {
   if (s === addDays(t, -1)) return 'Gestern';
   const d = parseDate(s);
   return `${WD_LONG[d.getDay()]}, ${d.getDate()}. ${MON[d.getMonth()]}`;
+}
+const MON_SHORT = ['Jan.', 'Feb.', 'März', 'Apr.', 'Mai', 'Juni', 'Juli', 'Aug.', 'Sept.', 'Okt.', 'Nov.', 'Dez.'];
+// Montag der Woche
+export function mondayOf(s) { return addDays(s, -((parseDate(s).getDay() + 6) % 7)); }
+// „30. Nov. – 6. Dez.“ (mit Jahr, wenn es nicht das aktuelle ist)
+export function fmtWeek(monday) {
+  const a = parseDate(monday), b = parseDate(addDays(monday, 6));
+  const y = b.getFullYear() !== parseDate(todayStr()).getFullYear() ? ` ${b.getFullYear()}` : '';
+  const left = a.getMonth() === b.getMonth() ? `${a.getDate()}.` : `${a.getDate()}. ${MON_SHORT[a.getMonth()]}`;
+  return `${left} – ${b.getDate()}. ${MON_SHORT[b.getMonth()]}${y}`;
 }
 export function fmtDayShort(s) {
   const d = parseDate(s);
