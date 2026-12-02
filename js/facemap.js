@@ -1,16 +1,17 @@
 // Gesichtskarte: Jedes Foto wird über das MediaPipe-Gesichtsnetz (468 Punkte,
 // 898 Dreiecke) auf eine flache Vorlage (UV-Koordinaten des Standardmodells)
-// abgewickelt. Zusammensetzen in zwei Ebenen (wie beim Panorama-Stitching):
-// Feine Einzelheiten (Poren, Pickelränder) kommen je Stelle nur aus dem Foto, auf dem
-// sie am direktesten zur Kamera zeigt – so entstehen keine Doppelbilder. Die grobe
-// Helligkeit/Farbe wird weich aus allen Fotos gemischt – so entstehen keine Nähte.
+// abgewickelt. Jede Fläche kommt aus genau einem Foto (vorzugsweise dem Frontfoto,
+// Seitenfotos nur dort, wo das Frontfoto die Stelle sehr schräg zeigt) – so entstehen
+// weder Doppelbilder noch ein Flickenteppich. An den wenigen Übergängen wird in zwei
+// Ebenen überblendet (wie beim Panorama-Zusammensetzen): Helligkeit/Farbe breit,
+// feine Einzelheiten schmal.
 
 import { UV, TRI, TZONE, ZONE_KEYS } from './facemesh-data.js';
 import { LIN, labLin, odPlane, median } from './color.js';
 
 export const MAP_SIZE = 2048; // 3.3: doppelt so fein (vorher 1024), Fotos in voller Größe
 export const PIMPLE_TYPES = ['Mitesser offen', 'Mitesser geschlossen', 'Papel', 'Pustel', 'Knoten', 'Zyste', 'Weiß nicht'];
-export const MAP_VERSION = 3;
+export const MAP_VERSION = 4; // 3.4.1: ein Foto je Fläche, Frontfoto bevorzugt, örtlicher Helligkeitsausgleich
 export const GRID = 64;
 const MEAS_STEP = 2; // Zonen/Raster: jedes 2. Pixel messen – gleich viele Werte wie früher bei 1024
 const SAMPLE_STEP = MEAS_STEP * Math.max(2, Math.round(MAP_SIZE / 320)); // etwa gleich viele Proben wie früher
@@ -18,7 +19,10 @@ export const PHOTO_MAX = 4096; // Fotos für die Karte nicht verkleinern (12-MP-
 const MIN_FACING = 0.12; // flacher zur Kamera geneigte Stellen eines Fotos werden nicht genutzt
 const LOWF = 4;          // grobe Ebene in ¼ Auflösung (512 × 512)
 const R_LOW = 5;         // Weichzeichner der groben Ebene (≈ 22 Kartenpixel)
-const TAU = 0.03;        // wie hart die feinen Einzelheiten zwischen Fotos wechseln
+const TAU = 0.02;        // wie hart zwischen Fotos gewechselt wird
+const FRONT_BIAS = 0.12; // 3.4.1: Frontfoto bevorzugen – Seitenfotos nur, wo sie klar besser sind
+const R_SEL = 10;        // Glättung der Auswahl (≈ 40 Kartenpixel) → große zusammenhängende Flächen
+const R_GAIN = 16;       // örtlicher Helligkeitsausgleich der Seitenfotos (≈ 65 Kartenpixel)
 export const ZONE_LABELS = {
   stirn: 'Stirn', nase: 'Nase', wange_r: 'Wange rechts', wange_l: 'Wange links', kinn: 'Kinn & Mund', kiefer: 'Kieferlinie',
 };
@@ -282,20 +286,30 @@ export async function composeMap(photos, { normalize = true } = {}) {
   // Frontfoto zuerst: Es ist die Bezugsgröße für Helligkeit und Farbe
   const order = [...photos].sort((a, b) => (b.angle === 'vorne') - (a.angle === 'vorne'));
 
-  // 1) Gewichte aus der Geometrie
+  // 1) Auswahl aus der Geometrie: welches Foto zeigt welche Stelle (grobe Auflösung)
   const lay = [];
   for (const p of order) {
     let aspect = p.aspect || (p.canvas ? p.canvas.width / p.canvas.height : 0), own = null;
     if (!aspect) { own = await p.load(); aspect = own.width / own.height; }
     const F = facingField(p.lm, facingPerTriangle(p.lm, aspect, 1));
-    lay.push({ p, own, F, S: boxBlur(F.slice(), L, 6, 2) });
+    // stark geglättet, damit nicht Dreieck für Dreieck das Foto wechselt
+    const Q = boxBlur(F.slice(), L, R_SEL, 3);
+    if (p.angle === 'vorne') for (let q = 0; q < LL; q++) Q[q] += FRONT_BIAS;
+    lay.push({ p, own, F, Q });
   }
-  const Smax = new Float32Array(LL);
-  for (const l of lay) for (let q = 0; q < LL; q++) if (l.S[q] > Smax[q]) Smax[q] = l.S[q];
+  const Qmax = new Float32Array(LL).fill(-1);
+  for (const l of lay) for (let q = 0; q < LL; q++) if (l.F[q] > 0 && l.Q[q] > Qmax[q]) Qmax[q] = l.Q[q];
+  const selSum = new Float32Array(LL);
   for (const l of lay) {
-    const wH = new Float32Array(LL);
-    for (let q = 0; q < LL; q++) wH[q] = l.S[q] > 0 ? Math.exp((l.S[q] - Smax[q]) / TAU) : 0;
-    l.wH = wH;
+    const sel = new Float32Array(LL);
+    for (let q = 0; q < LL; q++) if (l.F[q] > 0) { sel[q] = Math.exp((l.Q[q] - Qmax[q]) / TAU); selSum[q] += sel[q]; }
+    l.sel = sel;
+  }
+  for (const l of lay) {
+    for (let q = 0; q < LL; q++) if (selSum[q] > 0) l.sel[q] /= selSum[q];
+    // dieselbe Auswahl für beide Ebenen: feine Einzelheiten mit schmalem, Helligkeit mit breitem Übergang
+    l.wH = boxBlur(l.sel.slice(), L, 1, 2);
+    l.wL = boxBlur(l.sel, L, R_LOW, 3);
   }
 
   // Bilinear von grob (L) auf fein (M): Spalten-Indizes einmal vorberechnen
@@ -341,18 +355,38 @@ export async function composeMap(photos, { normalize = true } = {}) {
       if (n > 120) gain = a.map((v, c) => Math.min(1.4, Math.max(0.7, v / Math.max(1, b[c]))));
     }
     l.gain = gain;
+    // örtlicher Ausgleich (3.4.1): Licht fällt nach dem Drehen anders aufs Gesicht. Wo Front- und
+    // Seitenfoto die Haut beide gut zeigen, wird die Helligkeit weich an das Frontfoto angepasst;
+    // weiter weg geht der Ausgleich in den gemeinsamen Faktor über.
+    const G = [new Float32Array(LL).fill(gain[0]), new Float32Array(LL).fill(gain[1]), new Float32Array(LL).fill(gain[2])];
+    if (ref.F !== l.F) {
+      const m = new Float32Array(LL);
+      for (let q = 0; q < LL; q++) m[q] = ref.cnt[q] === FULL && cnt[q] === FULL && ref.F[q] >= 0.35 && l.F[q] >= 0.35 ? 1 : 0;
+      const Mb = boxBlur(m.slice(), L, R_GAIN, 3);
+      const rs = [ref.sr, ref.sg, ref.sb], ls = [sr, sg, sb];
+      for (let c = 0; c < 3; c++) {
+        const A = new Float32Array(LL), B = new Float32Array(LL);
+        for (let q = 0; q < LL; q++) if (m[q]) { A[q] = rs[c][q]; B[q] = ls[c][q]; }
+        boxBlur(A, L, R_GAIN, 3); boxBlur(B, L, R_GAIN, 3);
+        for (let q = 0; q < LL; q++) {
+          if (!(B[q] > 1) || !(Mb[q] > 1e-3)) continue;
+          const loc = Math.min(1.6, Math.max(0.6, A[q] / B[q])), t = Math.min(1, Mb[q] / 0.15);
+          G[c][q] = t * loc + (1 - t) * gain[c];
+        }
+      }
+    }
     // grobe Ebene (weichgezeichnet, nur aus abgedeckten Pixeln)
     const cb = boxBlur(cnt.slice(), L, R_LOW, 3);
     const lr = boxBlur(sr, L, R_LOW, 3), lg = boxBlur(sg, L, R_LOW, 3), lb = boxBlur(sb, L, R_LOW, 3);
+    const [G0, G1, G2] = G;
     for (let q = 0; q < LL; q++) {
-      if (cb[q] > 1e-3) { const k = 1 / cb[q]; lr[q] *= k * gain[0]; lg[q] *= k * gain[1]; lb[q] *= k * gain[2]; } else lr[q] = lg[q] = lb[q] = 0;
+      if (cb[q] > 1e-3) { const k = 1 / cb[q]; lr[q] *= k * G0[q]; lg[q] *= k * G1[q]; lb[q] *= k * G2[q]; } else lr[q] = lg[q] = lb[q] = 0;
     }
     l.low = [lr, lg, lb];
     l.cnt = cnt;
     T.low += performance.now() - t0; t0 = performance.now();
     // feine Einzelheiten = Foto − grobe Ebene, gewichtet aufsummieren
     const wH = l.wH;
-    const [g0, g1, g2] = gain;
     for (let y = 0; y < M; y++) {
       const [r0, r1, ty] = rowOf(y), uy = 1 - ty;
       for (let x = 0, p = y * M; x < M; x++, p++) {
@@ -362,6 +396,9 @@ export async function composeMap(photos, { normalize = true } = {}) {
         let w = wH[a] * w00 + wH[b] * w01 + wH[c] * w10 + wH[d] * w11;
         if (w < 1e-4) w = 1e-4;
         const i = p << 2, j = 3 * p;
+        const g0 = G0[a] * w00 + G0[b] * w01 + G0[c] * w10 + G0[d] * w11;
+        const g1 = G1[a] * w00 + G1[b] * w01 + G1[c] * w10 + G1[d] * w11;
+        const g2 = G2[a] * w00 + G2[b] * w01 + G2[c] * w10 + G2[d] * w11;
         acc[j] += w * (rgba[i] * g0 - (lr[a] * w00 + lr[b] * w01 + lr[c] * w10 + lr[d] * w11));
         acc[j + 1] += w * (rgba[i + 1] * g1 - (lg[a] * w00 + lg[b] * w01 + lg[c] * w10 + lg[d] * w11));
         acc[j + 2] += w * (rgba[i + 2] * g2 - (lb[a] * w00 + lb[b] * w01 + lb[c] * w10 + lb[d] * w11));
@@ -372,13 +409,13 @@ export async function composeMap(photos, { normalize = true } = {}) {
   }
   t0 = performance.now();
 
-  // 3) grobe Ebene aller Fotos weich mischen (Gewicht: wie direkt die Stelle zur Kamera zeigt)
+  // 3) grobe Ebene: gleiche Auswahl, breiter überblendet
   const LR = new Float32Array(LL), LG = new Float32Array(LL), LB = new Float32Array(LL), LW = new Float32Array(LL);
   for (const l of lay) {
     const [lr, lg, lb] = l.low;
     for (let q = 0; q < LL; q++) {
       if (!l.cnt[q]) continue;
-      const w = ((l.S[q] ** 4) + 1e-6) * (l.cnt[q] / FULL);
+      const w = (l.wL[q] + 1e-6) * (l.cnt[q] / FULL);
       LR[q] += w * lr[q]; LG[q] += w * lg[q]; LB[q] += w * lb[q]; LW[q] += w;
     }
   }
