@@ -5,7 +5,7 @@
 import * as db from './db.js';
 import { loadImageLandmarker } from './capture.js';
 import {
-  MAP_VERSION, GRID, MAP_SIZE, ZONE_LABELS, loadPhotoCanvas, detectLandmarks, composeMap, measureMap,
+  MAP_VERSION, GRID, MAP_SIZE, ZONE_LABELS, PHOTO_MAX, loadPhotoCanvas, detectLandmarks, composeMap, measureMap,
   measureSpot, blobToImageData, imageDataToBlob, zoneMask, PIMPLE_TYPES,
 } from './facemap.js';
 import { ZONE_KEYS } from './facemesh-data.js';
@@ -43,22 +43,24 @@ export function ensureMap(sid, { force = false } = {}) {
     let landmarker = null;
     const items = [];
     for (const ph of photos) {
-      const can = await loadPhotoCanvas(ph.blob);
       let lm = ph.analysis?.lm;
       if (!ph.analysis) {
+        const can = await loadPhotoCanvas(ph.blob);
         landmarker = landmarker || await loadImageLandmarker();
         lm = await detectLandmarks(can, landmarker);
+        can.width = can.height = 0;
         ph.analysis = { lm, found: !!lm, at: Date.now() };
         await db.put('photos', ph);
       }
-      if (lm) items.push({ id: ph.id, angle: ph.angle, canvas: can, lm });
+      // Fotos werden erst beim Zusammensetzen einzeln in voller Größe geladen
+      if (lm) items.push({ id: ph.id, angle: ph.angle, lm, aspect: ph.width && ph.height ? ph.width / ph.height : 0, load: () => loadPhotoCanvas(ph.blob, PHOTO_MAX) });
     }
     if (!items.length) {
       const rec = { sessionId: sid, date, slot, version: MAP_VERSION, sig, error: 'Auf den Fotos wurde kein Gesicht erkannt.', createdAt: Date.now() };
       await db.put('maps', rec);
       return rec;
     }
-    const comp = composeMap(items);
+    const comp = await composeMap(items);
     const nMaps = await db.count('maps');
     const meas = measureMap(comp.imageData, { wantSamples: nMaps < 12 });
     const blob = await imageDataToBlob(comp.imageData);
@@ -82,7 +84,7 @@ async function mapImage(map) {
   if (imageCache.has(map.sessionId)) return imageCache.get(map.sessionId);
   const img = await blobToImageData(map.blob);
   imageCache.set(map.sessionId, img);
-  if (imageCache.size > 8) imageCache.delete(imageCache.keys().next().value);
+  if (imageCache.size > 4) imageCache.delete(imageCache.keys().next().value); // je Karte 16 MB
   return img;
 }
 

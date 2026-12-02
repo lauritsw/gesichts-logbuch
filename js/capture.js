@@ -24,10 +24,18 @@ const MODEL_CACHE = 'gl-model-v1';
 const MODEL_CACHE_KEY = new URL('../models/__cache/face_landmarker.task', import.meta.url).href;
 const WASM_BASE = new URL('../vendor/mediapipe/wasm', import.meta.url).href;
 
-const HOLD_MS = 650;        // so lange muss alles passen, bevor ausgelöst wird
-const SIZE_TOL = 0.07;      // erlaubte Abweichung der Gesichtsgröße
-const SIDE_YAW = 35;        // Drehung für Seitenfotos in Grad (erlaubt etwa 26–45°)
+// 3.3: Toleranzen etwas großzügiger (vorher: Haltezeit 650 ms, Abstand ±0,07, vorne ±7°,
+// Seiten ±10°, oben/unten ±7°). Ein unscharfes oder verwackeltes Foto fängt die Prüfung
+// nach dem Auslösen ab (einmal neu aufnehmen).
+const HOLD_MS = 450;        // so lange muss alles passen, bevor ausgelöst wird
+const HOLD_MS_REAR = 350;   // Rückkamera: Bildschirm nicht zu sehen, darum kürzer
+const GRACE_MS = 250;       // kurze Ausreißer (1–3 Messungen) setzen die Wartezeit nicht zurück
+const SIZE_TOL = 0.09;      // erlaubte Abweichung der Gesichtsgröße
+const SIDE_YAW = 35;        // Drehung für Seitenfotos in Grad (erlaubt etwa 23–47°)
 const VERT_PITCH = 18;      // Neigung für Fotos von unten/oben in Grad
+const TOL = { frontYaw: 9, sideYaw: 12, sidePitch: 16, vertPitch: 9, vertYaw: 12 }; // Grad
+const REAR_SLACK = 4;       // Rückkamera: jeder Winkel so viel Grad großzügiger
+const HOLD_SLACK = 3;       // passt es schon, darf es so viel Grad abweichen, ohne neu zu beginnen
 
 const FRAME_MIN_PX = 6e6;   // ab dieser Videogröße wird das Videobild als Foto genommen
 const VIDEO_MAX_PX = 5e7;   // größer wird das Video nie angefragt
@@ -182,14 +190,14 @@ export function computePose(lm, W, H) {
   return { yaw, pitch, roll, size, cx, cy };
 }
 
-function matchAngle(angle, pose, ref) {
-  const pr = pose.pitch - ref.pitch;
+function matchAngle(angle, pose, ref, slack = 0) {
+  const pr = pose.pitch - ref.pitch, k = slack;
   switch (angle) {
-    case 'vorne': return Math.abs(pose.yaw) <= 7 && Math.abs(pr) <= ref.frontTol;
-    case 'links': return Math.abs(pose.yaw + SIDE_YAW) <= 10 && Math.abs(pr) <= 14;
-    case 'rechts': return Math.abs(pose.yaw - SIDE_YAW) <= 10 && Math.abs(pr) <= 14;
-    case 'unten': return Math.abs(pr - VERT_PITCH) <= 7 && Math.abs(pose.yaw) <= 10;
-    case 'oben': return Math.abs(pr + VERT_PITCH) <= 7 && Math.abs(pose.yaw) <= 10;
+    case 'vorne': return Math.abs(pose.yaw) <= TOL.frontYaw + k && Math.abs(pr) <= ref.frontTol + k;
+    case 'links': return Math.abs(pose.yaw + SIDE_YAW) <= TOL.sideYaw + k && Math.abs(pr) <= TOL.sidePitch + k;
+    case 'rechts': return Math.abs(pose.yaw - SIDE_YAW) <= TOL.sideYaw + k && Math.abs(pr) <= TOL.sidePitch + k;
+    case 'unten': return Math.abs(pr - VERT_PITCH) <= TOL.vertPitch + k && Math.abs(pose.yaw) <= TOL.vertYaw + k;
+    case 'oben': return Math.abs(pr + VERT_PITCH) <= TOL.vertPitch + k && Math.abs(pose.yaw) <= TOL.vertYaw + k;
     default: return false;
   }
 }
@@ -203,24 +211,24 @@ function guideAngle(angle, pose, ref) {
   const chinUp = { text: 'Kinn etwas anheben', arrow: '↑' };
   switch (angle) {
     case 'vorne':
-      if (pose.yaw > 7) return turnRight;
-      if (pose.yaw < -7) return turnLeft;
+      if (pose.yaw > TOL.frontYaw) return turnRight;
+      if (pose.yaw < -TOL.frontYaw) return turnLeft;
       return pr > 0 ? chinDown : chinUp;
     case 'links':
-      if (pose.yaw > -SIDE_YAW + 10) return { text: 'Kopf weiter nach rechts drehen', arrow: '→' };
-      if (pose.yaw < -SIDE_YAW - 10) return { text: 'Etwas weniger drehen', arrow: '←' };
+      if (pose.yaw > -SIDE_YAW + TOL.sideYaw) return { text: 'Kopf weiter nach rechts drehen', arrow: '→' };
+      if (pose.yaw < -SIDE_YAW - TOL.sideYaw) return { text: 'Etwas weniger drehen', arrow: '←' };
       return pr > 0 ? chinDown : chinUp;
     case 'rechts':
-      if (pose.yaw < SIDE_YAW - 10) return { text: 'Kopf weiter nach links drehen', arrow: '←' };
-      if (pose.yaw > SIDE_YAW + 10) return { text: 'Etwas weniger drehen', arrow: '→' };
+      if (pose.yaw < SIDE_YAW - TOL.sideYaw) return { text: 'Kopf weiter nach links drehen', arrow: '←' };
+      if (pose.yaw > SIDE_YAW + TOL.sideYaw) return { text: 'Etwas weniger drehen', arrow: '→' };
       return pr > 0 ? chinDown : chinUp;
     case 'unten':
-      if (Math.abs(pose.yaw) > 10) return pose.yaw > 0 ? turnRight : turnLeft;
-      if (pr < VERT_PITCH - 7) return { text: 'Kinn weiter anheben', arrow: '↑' };
+      if (Math.abs(pose.yaw) > TOL.vertYaw) return pose.yaw > 0 ? turnRight : turnLeft;
+      if (pr < VERT_PITCH - TOL.vertPitch) return { text: 'Kinn weiter anheben', arrow: '↑' };
       return { text: 'Kinn etwas weniger anheben', arrow: '↓' };
     case 'oben':
-      if (Math.abs(pose.yaw) > 10) return pose.yaw > 0 ? turnRight : turnLeft;
-      if (pr > -VERT_PITCH + 7) return { text: 'Kinn weiter senken', arrow: '↓' };
+      if (Math.abs(pose.yaw) > TOL.vertYaw) return pose.yaw > 0 ? turnRight : turnLeft;
+      if (pr > -VERT_PITCH + TOL.vertPitch) return { text: 'Kinn weiter senken', arrow: '↓' };
       return { text: 'Kinn etwas weniger senken', arrow: '↑' };
     default:
       return { text: '', arrow: '' };
@@ -247,6 +255,7 @@ async function runCapture(opts, resolve) {
   root.className = 'cam';
   root.innerHTML = `
     <video class="mirror" playsinline muted autoplay></video>
+    <canvas class="freeze" hidden></canvas>
     <div class="oval"></div>
     <div class="flash"></div>
     <div class="top">
@@ -275,7 +284,8 @@ async function runCapture(opts, resolve) {
   const frameMode = () => video.videoWidth * video.videoHeight >= FRAME_MIN_PX;
   const detCanvas = document.createElement('canvas');
   const detCtx = detCanvas.getContext('2d');
-  let lightOn = false, lastShot = null, starting = false, lastLm = null;
+  let lightOn = false, lastShot = null, starting = false, lastLm = null, badSince = 0;
+  let switchT = null; // Zeiten beim Kamerawechsel (für die Messwerte)
   let sharpHist = {};
   kvGet('sharpHist', {}).then((h) => { sharpHist = h || {}; }).catch(() => {});
   // Großes Kamerafoto: je Kamera merken, ob es auf diesem Gerät (und dieser iOS-Version) klappt
@@ -351,7 +361,7 @@ async function runCapture(opts, resolve) {
   function refs() {
     const p = sessionFrontPitch ?? pitchRef ?? 0;
     const calibrated = sessionFrontPitch != null || pitchRef != null;
-    return { pitch: p, frontTol: calibrated ? 9 : 15 };
+    return { pitch: p, frontTol: calibrated ? 11 : 16 };
   }
 
   function close(result = 'closed') {
@@ -427,20 +437,52 @@ async function runCapture(opts, resolve) {
     return true;
   }
 
+  // Letztes Bild unscharf stehen lassen, bis die andere Kamera ihr erstes Bild liefert
+  // (statt eines schwarzen oder eingefrorenen Bildes)
+  const freeze = $('.freeze');
+  function showFreeze() {
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if (!vw || !vh) return;
+    const k = Math.min(1, 480 / Math.max(vw, vh));
+    freeze.width = Math.round(vw * k); freeze.height = Math.round(vh * k);
+    try { freeze.getContext('2d').drawImage(video, 0, 0, freeze.width, freeze.height); } catch { return; }
+    freeze.classList.toggle('mirror', video.classList.contains('mirror'));
+    freeze.hidden = false;
+  }
+  function hideFreeze() { freeze.hidden = true; freeze.width = freeze.height = 0; }
+  function firstFrame() {
+    return new Promise((resolve) => {
+      let done = false;
+      const fin = () => { if (!done) { done = true; resolve(); } };
+      if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(() => fin());
+      else video.addEventListener('playing', fin, { once: true });
+      setTimeout(fin, 3000);
+    });
+  }
+
   let switching = false;
   async function switchCamera() {
     if (finished || switching) return;
     switching = true;
+    const t0 = performance.now();
+    switchT = { t0, done: false };
     setMsg('Kamera wird gewechselt …');
+    showFreeze();
     // laufendes Foto oder Einrichten abwarten
-    for (let i = 0; i < 100 && (busy || starting); i++) await new Promise((r) => setTimeout(r, 100));
+    for (let i = 0; i < 100 && (busy || starting); i++) await new Promise((r) => setTimeout(r, 50));
+    const t1 = performance.now();
     busy = true;
     facing = rear() ? 'user' : 'environment';
-    okSince = 0; history = []; lastPose = null; setRing(0);
+    okSince = 0; badSince = 0; history = []; lastPose = null; setRing(0);
     lightOn = false; root.classList.remove('light');
-    try { await opts.onCamera?.(facing); } catch {}
+    Promise.resolve().then(() => opts.onCamera?.(facing)).catch(() => {}); // Einstellung nebenbei speichern
     setMsg(rear() ? 'Rückkamera: Handy mit der Rückseite zum Gesicht halten' : 'Frontkamera');
     await startCamera();
+    const t2 = performance.now();
+    await firstFrame();
+    const t3 = performance.now();
+    hideFreeze();
+    switchT = { t0, done: true, wait: Math.round(t1 - t0), gum: Math.round(t2 - t1), frame: Math.round(t3 - t2), total: Math.round(t3 - t0), face: null };
     busy = false;
     switching = false;
   }
@@ -506,10 +548,10 @@ async function runCapture(opts, resolve) {
   }
 
   function isStable(now) {
-    history = history.filter((h) => now - h.t < 520);
-    if (history.length < 4 || now - history[0].t < 330) return false;
-    const last = history[history.length - 1];
-    return history.every((h) => Math.hypot(h.x - last.x, h.y - last.y) < 0.012);
+    history = history.filter((h) => now - h.t < 450);
+    if (history.length < 4 || now - history[0].t < 280) return false;
+    const last = history[history.length - 1], lim = rear() ? 0.022 : 0.016; // vorher 0.012
+    return history.every((h) => Math.hypot(h.x - last.x, h.y - last.y) < lim);
   }
 
   function showMetrics(pose, img, stable) {
@@ -524,7 +566,8 @@ async function runCapture(opts, resolve) {
       `Modell   ${modelInfo.delegate || '–'}  Video ${video.videoWidth}×${video.videoHeight}\n` +
       `Foto     ${bigUsable() ? `Kamerafoto bis ${photoMax.w}×${photoMax.h}, sonst ` : ''}${frameMode() ? `Videobild ${video.videoWidth}×${video.videoHeight}` : `${hiresUsable() ? 'Videobild voll, sonst ' : ''}${imageCapture ? 'Kamerafoto' : 'Videobild'}`} · Vorschau ${video.videoWidth}×${video.videoHeight}${hires[facing]?.ms ? ` · Umschalten ${hires[facing].ms} ms (${hires[facing].state})` : ''}` +
       `${lightOn ? '   Licht an' : ''}` +
-      (lastShot ? `\nLetztes  ${lastShot.w}×${lastShot.h}, Schärfe ${Math.round(lastShot.sharp)}${lastShot.ref ? ` (üblich ${Math.round(lastShot.ref)})` : ''}` : '');
+      (lastShot ? `\nLetztes  ${lastShot.w}×${lastShot.h}, Schärfe ${Math.round(lastShot.sharp)}${lastShot.ref ? ` (üblich ${Math.round(lastShot.ref)})` : ''}` : '') +
+      (switchT?.done ? `\nWechsel  ${switchT.total} ms: warten ${switchT.wait} · Kamera ${switchT.gum} · Bild ${switchT.frame}${switchT.face != null ? ` · Gesicht ${switchT.face}` : ''}` : '');
   }
 
   // ---------- Schleife ----------
@@ -550,13 +593,14 @@ async function runCapture(opts, resolve) {
     const W = video.videoWidth, H = video.videoHeight;
     const lm = res?.faceLandmarks?.[0];
     if (!lm || !W || !H) {
-      okSince = 0; history = []; lastPose = null;
+      okSince = 0; badSince = 0; history = []; lastPose = null;
       oval.classList.remove('ok'); setRing(0);
       setMsg(rear() ? 'Rückseite zum Gesicht drehen' : 'Gesicht in den Rahmen halten');
       return;
     }
     const pose = computePose(lm, W, H);
     const img = measureImage(lm, W, H);
+    if (switchT?.done && switchT.face == null) switchT.face = Math.round(now - switchT.t0);
     history.push({ t: now, x: lm[1].x, y: lm[1].y });
     const stable = isStable(now);
     const ref = refs();
@@ -568,29 +612,35 @@ async function runCapture(opts, resolve) {
     // Frontkamera im Dunkeln: Bildschirm um das Oval wird weiß und leuchtet das Gesicht an
     if (!rear() && !lightOn && img.brightness < LIGHT_BELOW) { lightOn = true; root.classList.add('light'); }
 
-    // Rückkamera: Bildschirm ist nicht zu sehen, darum großzügigere Grenzen für Abstand und Lage
-    const rr = rear();
+    // Rückkamera: Bildschirm ist nicht zu sehen, darum großzügigere Grenzen für Abstand und Lage.
+    // Passt es schon (okSince), gelten etwas weitere Grenzen – kleines Wackeln bricht nicht ab.
+    const rr = rear(), hold = okSince ? 1 : 0;
+    const sizeTol = SIZE_TOL + 0.02 * hold;
+    const slack = (rr ? REAR_SLACK : 0) + HOLD_SLACK * hold;
     let problem = null, arrow = '', matched = null;
     if (window.innerWidth > window.innerHeight * 1.05) problem = 'Handy hochkant halten';
-    else if (rr ? pose.size < 0.22 : pose.size < targetSize - SIZE_TOL) problem = 'Etwas näher heran';
-    else if (rr ? pose.size > 0.72 : pose.size > targetSize + SIZE_TOL) problem = 'Etwas weiter weg';
-    else if (Math.abs(pose.cx - 0.5) > (rr ? 0.26 : 0.13) || Math.abs(pose.cy - 0.47) > (rr ? 0.26 : 0.15)) problem = 'Gesicht in die Mitte';
-    else if (Math.abs(pose.roll) > (rr ? 10 : 7)) problem = 'Kopf gerade halten, nicht zur Seite neigen';
+    else if (rr ? pose.size < 0.2 : pose.size < targetSize - sizeTol) problem = 'Etwas näher heran';
+    else if (rr ? pose.size > 0.75 : pose.size > targetSize + sizeTol) problem = 'Etwas weiter weg';
+    else if (Math.abs(pose.cx - 0.5) > (rr ? 0.28 : 0.15 + 0.02 * hold) || Math.abs(pose.cy - 0.47) > (rr ? 0.28 : 0.17 + 0.02 * hold)) problem = 'Gesicht in die Mitte';
+    else if (Math.abs(pose.roll) > (rr ? 13 : 9 + 2 * hold)) problem = 'Kopf gerade halten, nicht zur Seite neigen';
     else if (img.brightness < (rr ? 50 : 70)) problem = 'Zu dunkel – mehr Licht';
     else if (img.brightness > 225) problem = 'Zu hell – weniger direktes Licht';
     if (!problem) {
-      matched = matchAngle(current(), pose, ref) ? current() : (queue.find((a) => matchAngle(a, pose, ref)) || null);
+      matched = matchAngle(current(), pose, ref, slack) ? current() : (queue.find((a) => matchAngle(a, pose, ref, slack)) || null);
       if (!matched) { const g = guideAngle(current(), pose, ref); problem = g.text; arrow = g.arrow; }
     }
     if (!problem && !stable) problem = 'Stillhalten …';
 
     if (problem) {
-      okSince = 0; oval.classList.remove('ok'); setRing(0);
+      // ein kurzer Ausreißer (z. B. eine ungenaue Messung) setzt die Wartezeit nicht gleich zurück
+      if (okSince && (!badSince || now - badSince < GRACE_MS)) { if (!badSince) badSince = now; return; }
+      okSince = 0; badSince = 0; oval.classList.remove('ok'); setRing(0);
       setMsg(problem, arrow);
       return;
     }
+    badSince = 0;
     if (!okSince) okSince = now;
-    const p = Math.min(1, (now - okSince) / HOLD_MS);
+    const p = Math.min(1, (now - okSince) / (rr ? HOLD_MS_REAR : HOLD_MS));
     oval.classList.add('ok');
     setRing(p * 100);
     if (!settings.autoShutter) { setRing(100); setMsg('Passt – jetzt auslösen'); return; }

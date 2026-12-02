@@ -1,16 +1,24 @@
 // Gesichtskarte: Jedes Foto wird über das MediaPipe-Gesichtsnetz (468 Punkte,
 // 898 Dreiecke) auf eine flache Vorlage (UV-Koordinaten des Standardmodells)
-// abgewickelt. Aus mehreren Winkeln nimmt die App für jede Stelle das Foto,
-// auf dem sie am direktesten zur Kamera zeigt, und gleicht die Helligkeit an.
+// abgewickelt. Zusammensetzen in zwei Ebenen (wie beim Panorama-Stitching):
+// Feine Einzelheiten (Poren, Pickelränder) kommen je Stelle nur aus dem Foto, auf dem
+// sie am direktesten zur Kamera zeigt – so entstehen keine Doppelbilder. Die grobe
+// Helligkeit/Farbe wird weich aus allen Fotos gemischt – so entstehen keine Nähte.
 
 import { UV, TRI, TZONE, ZONE_KEYS } from './facemesh-data.js';
 import { LIN, labLin, odPlane, median } from './color.js';
 
-export const MAP_SIZE = 1024; // 2.1: schärfere Karte (vorher 640) für die höher aufgelösten Fotos
+export const MAP_SIZE = 2048; // 3.3: doppelt so fein (vorher 1024), Fotos in voller Größe
 export const PIMPLE_TYPES = ['Mitesser offen', 'Mitesser geschlossen', 'Papel', 'Pustel', 'Knoten', 'Zyste', 'Weiß nicht'];
-export const MAP_VERSION = 2;
+export const MAP_VERSION = 3;
 export const GRID = 64;
-const SAMPLE_STEP = Math.max(4, Math.round(MAP_SIZE / 160)); // etwa gleich viele Proben wie bei 640
+const MEAS_STEP = 2; // Zonen/Raster: jedes 2. Pixel messen – gleich viele Werte wie früher bei 1024
+const SAMPLE_STEP = MEAS_STEP * Math.max(2, Math.round(MAP_SIZE / 320)); // etwa gleich viele Proben wie früher
+export const PHOTO_MAX = 4096; // Fotos für die Karte nicht verkleinern (12-MP-Ausschnitte sind kleiner)
+const MIN_FACING = 0.12; // flacher zur Kamera geneigte Stellen eines Fotos werden nicht genutzt
+const LOWF = 4;          // grobe Ebene in ¼ Auflösung (512 × 512)
+const R_LOW = 5;         // Weichzeichner der groben Ebene (≈ 22 Kartenpixel)
+const TAU = 0.03;        // wie hart die feinen Einzelheiten zwischen Fotos wechseln
 export const ZONE_LABELS = {
   stirn: 'Stirn', nase: 'Nase', wange_r: 'Wange rechts', wange_l: 'Wange links', kinn: 'Kinn & Mund', kiefer: 'Kieferlinie',
 };
@@ -21,6 +29,7 @@ function canvas(w, h) {
   c.width = w; c.height = h;
   return c;
 }
+function release(c) { if (c) { c.width = 0; c.height = 0; } } // gibt den Speicher in Safari sofort frei
 
 // ---------- Zonenmaske (je Pixel: Zonenindex, −1 = Auge/Braue/Lippe, −2 = außerhalb des Gesichts) ----------
 // Dreiecke pixelgenau rastern (ohne Kantenglättung, damit keine Mischwerte an Nähten entstehen)
@@ -106,7 +115,9 @@ export async function loadPhotoCanvas(blob, maxSide = 2048) {
     await img.decode();
     const s = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
     const c = canvas(Math.round(img.naturalWidth * s), Math.round(img.naturalHeight * s));
-    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    const g = c.getContext('2d');
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(img, 0, 0, c.width, c.height);
     return c;
   } finally {
     URL.revokeObjectURL(url);
@@ -168,13 +179,15 @@ function affine(s, d) {
   ];
 }
 
-// Ein Foto auf die Vorlage abwickeln → { rgba, face }
+// Ein Foto auf die Vorlage abwickeln → { rgba, cov (1 = Stelle von diesem Foto abgedeckt), Blocksummen }
 function unwrap(src, lm, facing) {
   const M = MAP_SIZE, W = src.width, H = src.height;
   const c = canvas(M, M), ctx = c.getContext('2d', { willReadFrequently: true });
-  const fbuf = new Uint8Array(M * M);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  const tri = new Uint8Array(M * M);
   for (let t = 0; t < NT; t++) {
-    if (facing[t] < 0.12) continue;
+    if (facing[t] < MIN_FACING) continue;
     const s = [], d = [];
     for (let k = 0; k < 3; k++) {
       const i = TRI[3 * t + k];
@@ -197,68 +210,223 @@ function unwrap(src, lm, facing) {
     ctx.setTransform(m[0], m[1], m[2], m[3], m[4], m[5]);
     ctx.drawImage(src, 0, 0);
     ctx.restore();
-    const v = Math.round(facing[t] * 255);
-    rasterTriangle(d[0], d[1], d[2], d[3], d[4], d[5], M, (p) => { fbuf[p] = v; });
+    rasterTriangle(d[0], d[1], d[2], d[3], d[4], d[5], M, (p) => { tri[p] = 1; });
   }
   const rgba = ctx.getImageData(0, 0, M, M).data;
-  const face = new Uint8Array(M * M);
-  for (let p = 0; p < M * M; p++) face[p] = rgba[4 * p + 3] > 200 ? fbuf[p] : 0;
-  return { rgba, face };
+  release(c);
+  // Abdeckung prüfen und gleich Blocksummen (4×4) für die grobe Ebene bilden
+  const cov = tri, L = M / LOWF, LL = L * L;
+  const sr = new Float32Array(LL), sg = new Float32Array(LL), sb = new Float32Array(LL), cnt = new Float32Array(LL);
+  for (let y = 0; y < M; y++) {
+    const qy = (y >> 2) * L;
+    for (let x = 0, p = y * M; x < M; x++, p++) {
+      if (!cov[p]) continue;
+      const i = p << 2;
+      if (rgba[i + 3] <= 200) { cov[p] = 0; continue; }
+      const q = qy + (x >> 2);
+      sr[q] += rgba[i]; sg[q] += rgba[i + 1]; sb[q] += rgba[i + 2]; cnt[q]++;
+    }
+  }
+  return { rgba, cov, sr, sg, sb, cnt };
+}
+
+// Weichzeichner (Kastenfilter, mehrfach ≈ Gauß) auf einem L×L-Feld, arbeitet im Feld selbst
+function boxBlur(a, L, r, passes) {
+  const b = new Float32Array(a.length), w = 2 * r + 1;
+  for (let it = 0; it < passes; it++) {
+    for (let y = 0; y < L; y++) {
+      const o = y * L;
+      let s = 0;
+      for (let x = -r; x <= r; x++) s += a[o + Math.min(L - 1, Math.max(0, x))];
+      for (let x = 0; x < L; x++) {
+        b[o + x] = s / w;
+        s += a[o + Math.min(L - 1, x + r + 1)] - a[o + Math.max(0, x - r)];
+      }
+    }
+    for (let x = 0; x < L; x++) {
+      let s = 0;
+      for (let y = -r; y <= r; y++) s += b[Math.min(L - 1, Math.max(0, y)) * L + x];
+      for (let y = 0; y < L; y++) {
+        a[y * L + x] = s / w;
+        s += b[Math.min(L - 1, y + r + 1) * L + x] - b[Math.max(0, y - r) * L + x];
+      }
+    }
+  }
+  return a;
+}
+
+// Nur aus den Gesichtspunkten: wie direkt zeigt jede Stelle zur Kamera (grobe Auflösung)
+function facingField(lm, f) {
+  const L = MAP_SIZE / LOWF, F = new Float32Array(L * L);
+  for (let t = 0; t < NT; t++) {
+    if (f[t] < MIN_FACING) continue;
+    let inside = true;
+    for (let k = 0; k < 3 && inside; k++) {
+      const i = TRI[3 * t + k], x = lm[3 * i], y = lm[3 * i + 1];
+      if (x < 0 || x > 1 || y < 0 || y > 1) inside = false; // Stelle liegt außerhalb des Fotos
+    }
+    if (!inside) continue;
+    const [a, b, c, d, e, g] = triUV(t, L), v = f[t];
+    rasterTriangle(a, b, c, d, e, g, L, (p) => { F[p] = v; });
+  }
+  return F;
 }
 
 // Karte aus den Fotos eines Zeitpunkts bauen.
-// photos: [{ id, angle, canvas, lm }] → { imageData, gains, coverage }
-export function composeMap(photos, { normalize = true } = {}) {
-  const M = MAP_SIZE, N = M * M;
-  const layers = [];
-  for (const p of photos) {
-    const f = facingPerTriangle(p.lm, p.canvas.width, p.canvas.height);
-    layers.push({ ...unwrap(p.canvas, p.lm, f), angle: p.angle, id: p.id });
+// photos: [{ id, angle, lm, aspect, load: () => Promise<Canvas> } | { …, canvas }]
+// Die Fotos werden nacheinander geladen und gleich wieder freigegeben (Speicher auf dem iPhone).
+// → { imageData, gains, exposure, coverage }
+export async function composeMap(photos, { normalize = true } = {}) {
+  const M = MAP_SIZE, N = M * M, L = M / LOWF, LL = L * L, FULL = LOWF * LOWF;
+  if (!photos.length) return null;
+  // Frontfoto zuerst: Es ist die Bezugsgröße für Helligkeit und Farbe
+  const order = [...photos].sort((a, b) => (b.angle === 'vorne') - (a.angle === 'vorne'));
+
+  // 1) Gewichte aus der Geometrie
+  const lay = [];
+  for (const p of order) {
+    let aspect = p.aspect || (p.canvas ? p.canvas.width / p.canvas.height : 0), own = null;
+    if (!aspect) { own = await p.load(); aspect = own.width / own.height; }
+    const F = facingField(p.lm, facingPerTriangle(p.lm, aspect, 1));
+    lay.push({ p, own, F, S: boxBlur(F.slice(), L, 6, 2) });
   }
-  if (!layers.length) return null;
-  const ref = layers.find((l) => l.angle === 'vorne') || layers[0];
-  // Helligkeit/Farbe der anderen Winkel an das Frontfoto angleichen
-  for (const l of layers) {
-    l.gain = [1, 1, 1];
-    if (l === ref) continue;
-    const sr = [0, 0, 0], sl = [0, 0, 0];
-    let n = 0;
-    for (let p = 0; p < N; p += 2) {
-      if (ref.face[p] > 140 && l.face[p] > 90) {
-        for (let c = 0; c < 3; c++) { sr[c] += ref.rgba[4 * p + c]; sl[c] += l.rgba[4 * p + c]; }
+  const Smax = new Float32Array(LL);
+  for (const l of lay) for (let q = 0; q < LL; q++) if (l.S[q] > Smax[q]) Smax[q] = l.S[q];
+  for (const l of lay) {
+    const wH = new Float32Array(LL);
+    for (let q = 0; q < LL; q++) wH[q] = l.S[q] > 0 ? Math.exp((l.S[q] - Smax[q]) / TAU) : 0;
+    l.wH = wH;
+  }
+
+  // Bilinear von grob (L) auf fein (M): Spalten-Indizes einmal vorberechnen
+  const X0 = new Int32Array(M), X1 = new Int32Array(M), TX = new Float32Array(M);
+  for (let x = 0; x < M; x++) {
+    const fx = (x + 0.5) / LOWF - 0.5;
+    let x0 = Math.floor(fx), tx = fx - x0;
+    if (x0 < 0) { x0 = 0; tx = 0; }
+    X0[x] = x0; X1[x] = Math.min(L - 1, x0 + 1); TX[x] = tx;
+  }
+  const rowOf = (y) => {
+    const fy = (y + 0.5) / LOWF - 0.5;
+    let y0 = Math.floor(fy), ty = fy - y0;
+    if (y0 < 0) { y0 = 0; ty = 0; }
+    return [y0 * L, Math.min(L - 1, y0 + 1) * L, ty];
+  };
+
+  // 2) Fotos nacheinander: abwickeln, grobe Ebene bilden, feine Einzelheiten aufsummieren
+  const acc = new Float32Array(3 * N), WH = new Float32Array(N);
+  let ref = null;
+  const T = { load: 0, unwrap: 0, low: 0, high: 0 };
+  let t0 = performance.now();
+  for (const l of lay) {
+    t0 = performance.now();
+    const can = l.p.canvas || l.own || await l.p.load();
+    T.load += performance.now() - t0; t0 = performance.now();
+    const { rgba, cov, sr, sg, sb, cnt } = unwrap(can, l.p.lm, facingPerTriangle(l.p.lm, can.width, can.height));
+    if (can !== l.p.canvas) release(can); // selbst geladene Fotos gleich freigeben
+    l.own = null;
+    T.unwrap += performance.now() - t0; t0 = performance.now();
+    // Helligkeit/Farbe an das Frontfoto angleichen – dort, wo beide Fotos die Stelle gut zeigen
+    let gain = [1, 1, 1];
+    if (!ref) ref = { sr: sr.slice(), sg: sg.slice(), sb: sb.slice(), cnt: cnt.slice(), F: l.F };
+    else {
+      const a = [0, 0, 0], b = [0, 0, 0];
+      let n = 0;
+      for (let q = 0; q < LL; q++) {
+        if (ref.cnt[q] < FULL || cnt[q] < FULL || ref.F[q] < 0.55 || l.F[q] < 0.35) continue;
+        a[0] += ref.sr[q]; a[1] += ref.sg[q]; a[2] += ref.sb[q];
+        b[0] += sr[q]; b[1] += sg[q]; b[2] += sb[q];
         n++;
       }
+      if (n > 120) gain = a.map((v, c) => Math.min(1.4, Math.max(0.7, v / Math.max(1, b[c]))));
     }
-    if (n > 500) l.gain = sr.map((v, c) => Math.min(1.4, Math.max(0.7, v / Math.max(1, sl[c]))));
+    l.gain = gain;
+    // grobe Ebene (weichgezeichnet, nur aus abgedeckten Pixeln)
+    const cb = boxBlur(cnt.slice(), L, R_LOW, 3);
+    const lr = boxBlur(sr, L, R_LOW, 3), lg = boxBlur(sg, L, R_LOW, 3), lb = boxBlur(sb, L, R_LOW, 3);
+    for (let q = 0; q < LL; q++) {
+      if (cb[q] > 1e-3) { const k = 1 / cb[q]; lr[q] *= k * gain[0]; lg[q] *= k * gain[1]; lb[q] *= k * gain[2]; } else lr[q] = lg[q] = lb[q] = 0;
+    }
+    l.low = [lr, lg, lb];
+    l.cnt = cnt;
+    T.low += performance.now() - t0; t0 = performance.now();
+    // feine Einzelheiten = Foto − grobe Ebene, gewichtet aufsummieren
+    const wH = l.wH;
+    const [g0, g1, g2] = gain;
+    for (let y = 0; y < M; y++) {
+      const [r0, r1, ty] = rowOf(y), uy = 1 - ty;
+      for (let x = 0, p = y * M; x < M; x++, p++) {
+        if (!cov[p]) continue;
+        const tx = TX[x], ux = 1 - tx, a = r0 + X0[x], b = r0 + X1[x], c = r1 + X0[x], d = r1 + X1[x];
+        const w00 = ux * uy, w01 = tx * uy, w10 = ux * ty, w11 = tx * ty;
+        let w = wH[a] * w00 + wH[b] * w01 + wH[c] * w10 + wH[d] * w11;
+        if (w < 1e-4) w = 1e-4;
+        const i = p << 2, j = 3 * p;
+        acc[j] += w * (rgba[i] * g0 - (lr[a] * w00 + lr[b] * w01 + lr[c] * w10 + lr[d] * w11));
+        acc[j + 1] += w * (rgba[i + 1] * g1 - (lg[a] * w00 + lg[b] * w01 + lg[c] * w10 + lg[d] * w11));
+        acc[j + 2] += w * (rgba[i + 2] * g2 - (lb[a] * w00 + lb[b] * w01 + lb[c] * w10 + lb[d] * w11));
+        WH[p] += w;
+      }
+    }
+    T.high += performance.now() - t0;
   }
+  t0 = performance.now();
+
+  // 3) grobe Ebene aller Fotos weich mischen (Gewicht: wie direkt die Stelle zur Kamera zeigt)
+  const LR = new Float32Array(LL), LG = new Float32Array(LL), LB = new Float32Array(LL), LW = new Float32Array(LL);
+  for (const l of lay) {
+    const [lr, lg, lb] = l.low;
+    for (let q = 0; q < LL; q++) {
+      if (!l.cnt[q]) continue;
+      const w = ((l.S[q] ** 4) + 1e-6) * (l.cnt[q] / FULL);
+      LR[q] += w * lr[q]; LG[q] += w * lg[q]; LB[q] += w * lb[q]; LW[q] += w;
+    }
+  }
+  for (let q = 0; q < LL; q++) if (LW[q] > 0) { LR[q] /= LW[q]; LG[q] /= LW[q]; LB[q] /= LW[q]; }
+  // Lücken am Rand mit Nachbarwerten füllen (für die Interpolation)
+  for (let it = 0; it < 3; it++) {
+    const fill = [];
+    for (let q = 0; q < LL; q++) {
+      if (LW[q] > 0) continue;
+      const x = q % L, y = (q / L) | 0;
+      let r = 0, g = 0, b = 0, n = 0;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= L || ny >= L) continue;
+        const o = ny * L + nx;
+        if (LW[o] > 0) { r += LR[o]; g += LG[o]; b += LB[o]; n++; }
+      }
+      if (n) fill.push(q, r / n, g / n, b / n);
+    }
+    for (let i = 0; i < fill.length; i += 4) { const q = fill[i]; LR[q] = fill[i + 1]; LG[q] = fill[i + 2]; LB[q] = fill[i + 3]; LW[q] = 1e-9; }
+  }
+
+  // 4) zusammensetzen: grobe Ebene + feine Einzelheiten
   const out = new ImageData(M, M);
   const o = out.data;
   const mask = zoneMask();
   let covered = 0;
-  for (let p = 0; p < N; p++) {
-    if (mask[p] === -2) { o[4 * p] = o[4 * p + 1] = o[4 * p + 2] = o[4 * p + 3] = 255; continue; }
-    let ws = 0, r = 0, g = 0, b = 0;
-    for (const l of layers) {
-      const fv = l.face[p];
-      if (fv < 30) continue;
-      const w = (fv / 255) ** 4;
-      ws += w;
-      r += w * l.rgba[4 * p] * l.gain[0];
-      g += w * l.rgba[4 * p + 1] * l.gain[1];
-      b += w * l.rgba[4 * p + 2] * l.gain[2];
-    }
-    if (ws > 0) {
-      o[4 * p] = Math.min(255, r / ws); o[4 * p + 1] = Math.min(255, g / ws); o[4 * p + 2] = Math.min(255, b / ws);
+  for (let y = 0; y < M; y++) {
+    const [r0, r1, ty] = rowOf(y);
+    for (let x = 0; x < M; x++) {
+      const p = y * M + x;
+      if (mask[p] === -2) { o[4 * p] = o[4 * p + 1] = o[4 * p + 2] = o[4 * p + 3] = 255; continue; }
+      o[4 * p + 3] = 255;
+      if (!(WH[p] > 0)) continue; // nicht abgedeckt → schwarz
+      const tx = TX[x], a = r0 + X0[x], b = r0 + X1[x], c = r1 + X0[x], d = r1 + X1[x];
+      const w00 = (1 - tx) * (1 - ty), w01 = tx * (1 - ty), w10 = (1 - tx) * ty, w11 = tx * ty;
+      const k = 1 / WH[p];
+      o[4 * p] = LR[a] * w00 + LR[b] * w01 + LR[c] * w10 + LR[d] * w11 + acc[3 * p] * k;
+      o[4 * p + 1] = LG[a] * w00 + LG[b] * w01 + LG[c] * w10 + LG[d] * w11 + acc[3 * p + 1] * k;
+      o[4 * p + 2] = LB[a] * w00 + LB[b] * w01 + LB[c] * w10 + LB[d] * w11 + acc[3 * p + 2] * k;
       covered++;
-    } else {
-      o[4 * p] = o[4 * p + 1] = o[4 * p + 2] = 0;
     }
-    o[4 * p + 3] = 255;
   }
   const exposure = normalize ? normalizeExposure(out, mask) : 1;
+  T.final = performance.now() - t0;
   return {
-    imageData: out, exposure: Math.round(exposure * 1000) / 1000,
-    gains: Object.fromEntries(layers.map((l) => [l.angle, l.gain.map((x) => Math.round(x * 1000) / 1000)])), coverage: covered / N,
+    imageData: out, exposure: Math.round(exposure * 1000) / 1000, ms: Object.fromEntries(Object.entries(T).map(([k, v]) => [k, Math.round(v)])),
+    gains: Object.fromEntries(lay.map((l) => [l.p.angle, l.gain.map((x) => Math.round(x * 1000) / 1000)])), coverage: covered / N,
   };
 }
 
@@ -308,22 +476,23 @@ export function measureMap(imageData, { wantSamples = false } = {}) {
   const G = GRID, cell = M / G;
   const ga = new Float32Array(G * G), gl = new Float32Array(G * G), gp1 = new Float32Array(G * G), gp2 = new Float32Array(G * G), gn = new Uint16Array(G * G);
   const samples = [];
-  for (let y = 0; y < M; y++) {
-    for (let x = 0; x < M; x++) {
+  const S = MEAS_STEP;
+  for (let y = 0; y < M; y += S) {
+    for (let x = 0; x < M; x += S) {
       const p = y * M + x;
       if (!valid(d, p, mask)) continue;
       const r = LIN[d[4 * p]], g = LIN[d[4 * p + 1]], b = LIN[d[4 * p + 2]];
       const [L, a] = labLin(r, g, b);
       const [p1, p2] = odPlane(r, g, b);
       const z = mask[p];
-      if ((x + y) % 2 === 0) { za[z].push(a); zl[z].push(L); }
+      if (((x + y) / S) % 2 === 0) { za[z].push(a); zl[z].push(L); }
       zp[z][0] += p1; zp[z][1] += p2; zp[z][2]++;
       const gi = Math.floor(y / cell) * G + Math.floor(x / cell);
       ga[gi] += a; gl[gi] += L; gp1[gi] += p1; gp2[gi] += p2; gn[gi]++;
       if (wantSamples && (x % SAMPLE_STEP === 0) && (y % SAMPLE_STEP === 0)) samples.push(p1, p2);
     }
   }
-  const minN = cell * cell * 0.3;
+  const minN = (cell / S) * (cell / S) * 0.3;
   for (let i = 0; i < G * G; i++) {
     if (gn[i] < minN) { ga[i] = gl[i] = gp1[i] = gp2[i] = NaN; continue; }
     ga[i] /= gn[i]; gl[i] /= gn[i]; gp1[i] /= gn[i]; gp2[i] /= gn[i];
@@ -374,7 +543,9 @@ export async function blobToImageData(blob) {
     await img.decode();
     const c = canvas(MAP_SIZE, MAP_SIZE), ctx = c.getContext('2d', { willReadFrequently: true });
     ctx.drawImage(img, 0, 0, MAP_SIZE, MAP_SIZE);
-    return ctx.getImageData(0, 0, MAP_SIZE, MAP_SIZE);
+    const data = ctx.getImageData(0, 0, MAP_SIZE, MAP_SIZE);
+    release(c);
+    return data;
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -383,5 +554,5 @@ export async function blobToImageData(blob) {
 export function imageDataToBlob(imageData, q = 0.92) {
   const c = canvas(imageData.width, imageData.height);
   c.getContext('2d').putImageData(imageData, 0, 0);
-  return new Promise((r) => c.toBlob(r, 'image/jpeg', q));
+  return new Promise((r) => c.toBlob((b) => { release(c); r(b); }, 'image/jpeg', q));
 }
