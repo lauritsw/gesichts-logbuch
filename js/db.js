@@ -91,6 +91,12 @@ export async function getAllByIndex(store, index, value) {
   return reqP(db.transaction(store).objectStore(store).index(index).getAll(value));
 }
 
+// nur die Schlüssel (ohne Fotos zu laden)
+export async function getAllKeysByIndex(store, index, value) {
+  const db = await openDB();
+  return reqP(db.transaction(store).objectStore(store).index(index).getAllKeys(value));
+}
+
 export async function count(store) {
   const db = await openDB();
   return reqP(db.transaction(store).objectStore(store).count());

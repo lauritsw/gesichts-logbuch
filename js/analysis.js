@@ -57,20 +57,27 @@ async function buildMap(sid, { force = false } = {}) {
     if (!force && old && old.version === MAP_VERSION && old.sig === sig) return old;
     const [date, slot] = [photos[0].date, photos[0].slot];
     let landmarker = null;
-    const items = [];
+    const items = [], lost = [];
     for (const ph of photos) {
       let lm = ph.analysis?.lm;
-      if (!ph.analysis) {
+      // 3.4.3: Fotos ohne Gesichtspunkte nicht für immer ausschließen – bei „Erneut berechnen“
+      // und nach diesem Update noch einmal suchen (früher blieb ein Fehlschlag gespeichert)
+      if (!ph.analysis || (!lm && (force || (ph.analysis.v || 1) < 2))) {
         try { landmarker = landmarker || await loadImageLandmarker(); } catch (e) { throw stageError('Gesichtserkennung laden', e); }
         const can = await loadPhotoCanvas(ph.blob);
         try { lm = await detectLandmarks(can, landmarker); } catch (e) { throw stageError('Gesichtspunkte finden', e); } finally { can.width = can.height = 0; }
-        ph.analysis = { lm, found: !!lm, at: Date.now() };
+        let src = 'foto';
+        if (!lm && ph.lmCapture) { lm = ph.lmCapture; src = 'aufnahme'; } // Punkte von der Aufnahme
+        ph.analysis = { lm, found: !!lm, at: Date.now(), v: 2, src };
         await db.put('photos', ph);
+        if (src === 'aufnahme') diag.log('karte', `${sid}: ${ph.angle} – Gesichtspunkte aus der Aufnahme übernommen`);
       }
+      if (!lm) lost.push(ph.angle);
       // Fotos werden erst beim Zusammensetzen einzeln in voller Größe geladen
       if (lm) items.push({ id: ph.id, angle: ph.angle, lm, aspect: ph.width && ph.height ? ph.width / ph.height : 0, blob: ph.blob });
     }
     if (!items.length) {
+      diag.log('karte', `${sid}: auf keinem Foto ein Gesicht erkannt`);
       const rec = { sessionId: sid, date, slot, version: MAP_VERSION, sig, error: 'Auf den Fotos wurde kein Gesicht erkannt.', createdAt: Date.now() };
       await db.put('maps', rec);
       return rec;
@@ -95,8 +102,10 @@ async function buildMap(sid, { force = false } = {}) {
       if (!blob) throw new Error('Kartenbild ließ sich nicht speichern');
     } catch (e) { throw stageError('Auswerten', e); }
     imageCache.set(sid, comp.imageData);
+    const share = Object.entries(comp.share || {}).map(([a, v]) => `${a} ${v} %`).join(', ');
+    diag.log('karte', `${sid}: berechnet aus ${share}${lost.length ? ` – ohne ${lost.join(', ')} (kein Gesicht erkannt)` : ''}${lite ? ', verkleinert' : ''}, ${Math.round(performance.now() - t0)} ms`);
     const rec = {
-      sessionId: sid, date, slot, version: MAP_VERSION, sig, blob,
+      sessionId: sid, date, slot, version: MAP_VERSION, sig, blob, share: comp.share, lostAngles: lost,
       zones: meas.zones, grid: meas.grid, samples: meas.samples,
       gains: comp.gains, exposure: comp.exposure, coverage: Math.round(comp.coverage * 1000) / 1000,
       angles: items.map((i) => i.angle), missing: photos.length - items.length, lite, ms: Math.round(performance.now() - t0), createdAt: Date.now(),

@@ -129,26 +129,38 @@ export async function loadPhotoCanvas(blob, maxSide = 2048) {
 }
 
 // Gesichtspunkte eines Fotos (normiert, 468 × [x, y, z]) oder null
+// Gesichtspunkte auf einem gespeicherten (zugeschnittenen) Foto. Mehrere Versuche, weil die
+// Gesichtssuche nicht jedes Gesicht in jeder Größe findet – zuletzt mit grauem Rand, falls das
+// Gesicht das Bild fast ganz ausfüllt (3.4.3).
 export async function detectLandmarks(photoCanvas, landmarker) {
-  let lm = landmarker.detect(photoCanvas)?.faceLandmarks?.[0];
-  if (!lm) {
-    // zweiter Versuch in anderer Größe – die Gesichtssuche findet nicht jedes Gesicht in jeder Größe
-    const s = 832 / Math.max(photoCanvas.width, photoCanvas.height);
-    if (s < 0.9) {
-      const c = canvas(Math.round(photoCanvas.width * s), Math.round(photoCanvas.height * s));
-      c.getContext('2d').drawImage(photoCanvas, 0, 0, c.width, c.height);
-      lm = landmarker.detect(c)?.faceLandmarks?.[0];
-      c.width = c.height = 0;
+  const W = photoCanvas.width, H = photoCanvas.height;
+  const tries = [{ side: 0 }, { side: 1280 }, { side: 832 }, { side: 1024, pad: 0.3 }];
+  for (const t of tries) {
+    let src = photoCanvas, c = null, px = 0, py = 0, k = 1;
+    if (t.side) {
+      const pw = W * (1 + 2 * (t.pad || 0)), ph = H * (1 + 2 * (t.pad || 0));
+      k = Math.min(1, t.side / Math.max(pw, ph));
+      if (!t.pad && k > 0.9) continue;
+      c = canvas(Math.round(pw * k), Math.round(ph * k));
+      const g = c.getContext('2d');
+      if (t.pad) { g.fillStyle = '#808080'; g.fillRect(0, 0, c.width, c.height); px = W * t.pad; py = H * t.pad; }
+      g.drawImage(photoCanvas, px * k, py * k, W * k, H * k);
+      src = c;
     }
+    let lm = null;
+    try { lm = landmarker.detect(src)?.faceLandmarks?.[0] || null; } catch (e) { console.warn('Gesichtspunkte', e); }
+    if (c) { c.width = c.height = 0; }
+    if (!lm || lm.length < 468) continue;
+    const CW = t.side ? (W + 2 * px) : W, CH = t.side ? (H + 2 * py) : H;
+    const out = new Array(468 * 3);
+    for (let i = 0; i < 468; i++) {
+      out[3 * i] = Math.round(((lm[i].x * CW - px) / W) * 1e5) / 1e5;
+      out[3 * i + 1] = Math.round(((lm[i].y * CH - py) / H) * 1e5) / 1e5;
+      out[3 * i + 2] = Math.round((lm[i].z * CW / W) * 1e5) / 1e5;
+    }
+    return out;
   }
-  if (!lm || lm.length < 468) return null;
-  const out = new Array(468 * 3);
-  for (let i = 0; i < 468; i++) {
-    out[3 * i] = Math.round(lm[i].x * 1e5) / 1e5;
-    out[3 * i + 1] = Math.round(lm[i].y * 1e5) / 1e5;
-    out[3 * i + 2] = Math.round(lm[i].z * 1e5) / 1e5;
-  }
-  return out;
+  return null;
 }
 
 // Wie direkt zeigt jedes Dreieck zur Kamera (0–1)
@@ -438,6 +450,19 @@ export async function composeMap(photos, { normalize = true } = {}) {
     for (let i = 0; i < fill.length; i += 4) { const q = fill[i]; LR[q] = fill[i + 1]; LG[q] = fill[i + 2]; LB[q] = fill[i + 3]; LW[q] = 1e-9; }
   }
 
+  // Anteil je Foto an der Karte (zur Kontrolle im Protokoll)
+  const share = {};
+  {
+    let tot = 0;
+    const got = lay.map(() => 0);
+    for (let q = 0; q < LL; q++) {
+      let any = false;
+      lay.forEach((l, i) => { if (l.cnt[q]) { any = true; got[i] += l.sel[q]; } });
+      if (any) tot++;
+    }
+    lay.forEach((l, i) => { share[l.p.angle] = tot ? Math.round(got[i] / tot * 100) : 0; });
+  }
+
   // 4) zusammensetzen: grobe Ebene + feine Einzelheiten
   const out = new ImageData(M, M);
   const o = out.data;
@@ -462,7 +487,7 @@ export async function composeMap(photos, { normalize = true } = {}) {
   const exposure = normalize ? normalizeExposure(out, mask) : 1;
   T.final = performance.now() - t0;
   return {
-    imageData: out, exposure: Math.round(exposure * 1000) / 1000, ms: Object.fromEntries(Object.entries(T).map(([k, v]) => [k, Math.round(v)])),
+    imageData: out, exposure: Math.round(exposure * 1000) / 1000, ms: Object.fromEntries(Object.entries(T).map(([k, v]) => [k, Math.round(v)])), share,
     gains: Object.fromEntries(lay.map((l) => [l.p.angle, l.gain.map((x) => Math.round(x * 1000) / 1000)])), coverage: covered / N,
   };
 }

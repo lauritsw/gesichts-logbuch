@@ -943,7 +943,19 @@ async function runCapture(opts, resolve) {
       }
       const p = shot.proc;
       lastShot = { w: p.width, h: p.height, sharp: p.sharp, ref };
+      // Gesichtspunkte vom Foto auf den Zuschnitt umrechnen (Ersatz, falls die Karte sie nicht findet)
+      let lmCrop = null;
+      if (p.lm && p.full) {
+        const [W, H] = p.full, [x0, y0, cw, ch] = p.crop || [0, 0, W, H];
+        lmCrop = new Array(468 * 3);
+        for (let i = 0; i < 468; i++) {
+          lmCrop[3 * i] = Math.round(((p.lm[i].x * W - x0) / cw) * 1e5) / 1e5;
+          lmCrop[3 * i + 1] = Math.round(((p.lm[i].y * H - y0) / ch) * 1e5) / 1e5;
+          lmCrop[3 * i + 2] = Math.round((p.lm[i].z * W / cw) * 1e5) / 1e5;
+        }
+      }
       meta = {
+        lmCrop,
         method: shot.method, manual, autoGuided: !!landmarker, targetSize, camera: facing,
         photoW: p.full[0], photoH: p.full[1], crop: p.crop, faceWidthPx: p.faceW, faceFrom: p.faceFrom,
         sharpness: p.sharp, sharpnessRef: ref, retried, moved: !!shot.moved, photoYaw: round1(shot.photoYaw), screenLight: lightOn,

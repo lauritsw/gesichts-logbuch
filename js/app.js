@@ -136,8 +136,10 @@ async function boot() {
     if (state.autoSlot && state.slot !== autoSlotNow()) { state.slot = autoSlotNow(); changed = true; }
     if (changed && state.tab === 'heute' && !document.querySelector('.sheet-wrap, .cam, .viewer')) render();
     state.swReg?.update().catch(() => {});
+    setTimeout(() => kickBackgroundMaps().catch(() => {}), 3000);
   });
   render();
+  setTimeout(() => kickBackgroundMaps().catch(() => {}), 3000);
 }
 
 function registerSW() {
@@ -551,7 +553,8 @@ actions.capture = async () => {
       state.settings.camera = facing === 'environment' ? 'hinten' : 'vorne';
       await saveSettings(state.settings);
     },
-    onPhoto: async (angle, blob, meta) => {
+    onPhoto: async (angle, blob, metaIn) => {
+      const { lmCrop, ...meta } = metaIn; // Gesichtspunkte von der Aufnahme (Ersatz für die Karte)
       if (blob.type && blob.type !== 'image/jpeg') blob = await toJpeg(blob);
       const { thumb, width, height, brightness } = await makeThumb(blob);
       const warnings = [];
@@ -561,7 +564,7 @@ actions.capture = async () => {
       for (const o of old) await db.del('photos', o.id);
       await db.put('photos', {
         id: uid(), sessionId: sid(date, slot), date, slot, angle, takenAt: Date.now(),
-        blob, thumb, width, height, warnings,
+        blob, thumb, width, height, warnings, lmCapture: lmCrop || null,
         meta: { ...meta, photoBrightness: Math.round(brightness) },
       });
       await saveSession(await getSession(date, slot));
@@ -709,6 +712,20 @@ function dayDiff(a, b) {
   return Math.round((Date.UTC(pb[0], pb[1] - 1, pb[2]) - Date.UTC(pa[0], pa[1] - 1, pa[2])) / 86400000);
 }
 
+// Veraltete oder fehlende Karten nach und nach im Hintergrund nachrechnen – egal welcher Bereich
+// offen ist (nicht während der Aufnahme). Sonst fehlen sie in Grundton und Auswertung.
+async function kickBackgroundMaps() {
+  if (MAP_PENDING.size || document.hidden || document.querySelector('.cam')) return;
+  const [photoSids, mapsRaw] = await Promise.all([db.photoSessionIds(), db.getAll('maps')]);
+  const mapBy = new Map(mapsRaw.map((m) => [m.sessionId, m]));
+  const photos = await Promise.all([...photoSids].map(async (s) => [s, await db.getAllKeysByIndex('photos', 'session', s)]));
+  const todo = photos.filter(([s, ids]) => {
+    const m = mapBy.get(s);
+    return !MAP_FAILED.has(s) && (!m || m.version !== MAP_VERSION || m.sig !== [...ids].sort().join(','));
+  }).map(([s]) => s).sort().reverse(); // neueste zuerst
+  if (todo.length) kickMap(todo[0], { background: true });
+}
+
 function kickMap(s, opts) {
   if (MAP_PENDING.has(s) || (MAP_FAILED.has(s) && !opts?.force)) return;
   MAP_PENDING.add(s);
@@ -727,6 +744,7 @@ function kickMap(s, opts) {
       MAP_PENDING.delete(s);
       const here = (state.tab === 'heute' && sid(state.date, state.slot) === s) || state.tab === 'auswertung';
       if (here && !document.querySelector('.sheet-wrap, .cam, .viewer, .mapview')) render();
+      setTimeout(() => kickBackgroundMaps().catch(() => {}), 400);
     });
 }
 
@@ -914,7 +932,8 @@ async function mapCardHtml(date, slot, photos, ctx) {
   const areas = an.rednessAreas(an.rednessDelta(maps, map));
   let status;
   if (!ir.ready) {
-    status = `<p class="hint">Grundton wird gelernt: ${ir.have} von ${ir.need} ${slot === 'morgen' ? 'Morgen' : 'Abend'}karten. Danach zeigt die App, wo die Haut röter ist als üblich.</p>`;
+    // gezählt mit der aktuellen Karte: verglichen wird sie mit den früheren
+    status = `<p class="hint">Grundton wird gelernt: ${ir.have + 1} von ${ir.need + 1} ${slot === 'morgen' ? 'Morgen' : 'Abend'}karten. Ab der ${ir.need + 1}. zeigt die App, wo die Haut röter ist als üblich.</p>`;
   } else if (ir.zones.length) {
     const causes = an.causesBefore(map, ctx);
     status = `<div class="alert"><strong>Röter als üblich:</strong> ${ir.zones.map(zoneIrrText).join(', ')}${causes.length ? `<br><span class="small">Kurz vorher: ${esc(causes.join(', '))}</span>` : ''}</div>`;
@@ -924,7 +943,9 @@ async function mapCardHtml(date, slot, photos, ctx) {
   if (areas.length) status += `<p class="hint">${areas.length === 1 ? 'Eine größere gerötete Fläche' : `${areas.length} größere gerötete Flächen`}: ${areas.map((a) => ZONE_LABELS[a.zone] || 'Gesicht').join(', ')}.</p>`;
   const flare = an.flareForDay(date, { ...ctx, maps, pimples });
   if (flare?.ready) status += `<div class="alert">${flareHtml(flare)}</div>`;
-  const miss = map.missing ? `<p class="hint small">Auf ${map.missing} Foto${map.missing > 1 ? 's' : ''} wurde kein Gesicht erkannt.</p>` : '';
+  const miss = map.missing
+    ? `<div class="alert">Auf ${map.lostAngles?.length ? map.lostAngles.map((a) => `„${esc(ANGLE_LABELS[a] || a)}“`).join(' und ') : `${map.missing} Foto${map.missing > 1 ? 's' : ''}`} wurde beim Berechnen kein Gesicht erkannt – dort fehlen Teile der Karte. <button class="linkbtn" data-action="map-retry" data-sid="${s}">Noch einmal suchen</button></div>`
+    : '';
   const sug = await suggestHtml(s);
   return `<section class="card">${head}
     ${mapFigure(blobUrl(map.blob), { active, marks, areas, sugs: sug.sugs, tapSid: s })}
