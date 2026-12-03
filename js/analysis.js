@@ -3,6 +3,7 @@
 // „Tendenz“ (früh, breiter Bereich) und „belastbar“ (ab 4 Wochen).
 
 import * as db from './db.js';
+import * as diag from './diag.js';
 import { loadImageLandmarker } from './capture.js';
 import {
   MAP_VERSION, GRID, MAP_SIZE, ZONE_LABELS, PHOTO_MAX, loadPhotoCanvas, detectLandmarks, composeMap, measureMap,
@@ -30,10 +31,25 @@ const byTime = (a, b) => a.date.localeCompare(b.date) || slotOrder(a.slot) - slo
 // ---------------------------------------------------------------------------
 // Karten berechnen
 // ---------------------------------------------------------------------------
+// 3.4.2: immer nur eine Karte auf einmal (jede braucht viel Speicher); klappt es in voller
+// Größe nicht, zweiter Versuch mit verkleinerten Fotos. Fehler mit Grund ins Protokoll.
 const running = new Map();
-export function ensureMap(sid, { force = false } = {}) {
+let mapQueue = Promise.resolve();
+export function ensureMap(sid, opts = {}) {
   if (running.has(sid)) return running.get(sid);
-  const job = (async () => {
+  const job = mapQueue.then(() => buildMap(sid, opts));
+  mapQueue = job.catch(() => {});
+  running.set(sid, job);
+  job.then(() => running.delete(sid), () => running.delete(sid));
+  return job;
+}
+function stageError(stage, e) {
+  const err = new Error(`${stage}: ${diag.errText(e)}`);
+  err.stage = stage;
+  return err;
+}
+async function buildMap(sid, { force = false } = {}) {
+  {
     const photos = await db.getAllByIndex('photos', 'session', sid);
     const old = await db.get('maps', sid);
     if (!photos.length) { if (old) await db.del('maps', sid); return null; }
@@ -45,37 +61,50 @@ export function ensureMap(sid, { force = false } = {}) {
     for (const ph of photos) {
       let lm = ph.analysis?.lm;
       if (!ph.analysis) {
+        try { landmarker = landmarker || await loadImageLandmarker(); } catch (e) { throw stageError('Gesichtserkennung laden', e); }
         const can = await loadPhotoCanvas(ph.blob);
-        landmarker = landmarker || await loadImageLandmarker();
-        lm = await detectLandmarks(can, landmarker);
-        can.width = can.height = 0;
+        try { lm = await detectLandmarks(can, landmarker); } catch (e) { throw stageError('Gesichtspunkte finden', e); } finally { can.width = can.height = 0; }
         ph.analysis = { lm, found: !!lm, at: Date.now() };
         await db.put('photos', ph);
       }
       // Fotos werden erst beim Zusammensetzen einzeln in voller Größe geladen
-      if (lm) items.push({ id: ph.id, angle: ph.angle, lm, aspect: ph.width && ph.height ? ph.width / ph.height : 0, load: () => loadPhotoCanvas(ph.blob, PHOTO_MAX) });
+      if (lm) items.push({ id: ph.id, angle: ph.angle, lm, aspect: ph.width && ph.height ? ph.width / ph.height : 0, blob: ph.blob });
     }
     if (!items.length) {
       const rec = { sessionId: sid, date, slot, version: MAP_VERSION, sig, error: 'Auf den Fotos wurde kein Gesicht erkannt.', createdAt: Date.now() };
       await db.put('maps', rec);
       return rec;
     }
-    const comp = await composeMap(items);
+    const t0 = performance.now();
+    let comp, lite = false;
+    try {
+      comp = await composeMap(items.map((i) => ({ ...i, load: () => loadPhotoCanvas(i.blob, PHOTO_MAX) })));
+    } catch (e) {
+      // meist zu wenig Speicher: noch einmal mit Fotos auf 2048 Pixel verkleinert
+      diag.log('karte', `${sid}: volle Größe fehlgeschlagen (${diag.errText(e)}) – zweiter Versuch verkleinert`);
+      lite = true;
+      try {
+        comp = await composeMap(items.map((i) => ({ ...i, load: () => loadPhotoCanvas(i.blob, 2048) })));
+      } catch (e2) { throw stageError('Zusammensetzen', e2); }
+    }
     const nMaps = await db.count('maps');
-    const meas = measureMap(comp.imageData, { wantSamples: nMaps < 12 });
-    const blob = await imageDataToBlob(comp.imageData);
+    let meas, blob;
+    try {
+      meas = measureMap(comp.imageData, { wantSamples: nMaps < 12 });
+      blob = await imageDataToBlob(comp.imageData);
+      if (!blob) throw new Error('Kartenbild ließ sich nicht speichern');
+    } catch (e) { throw stageError('Auswerten', e); }
     imageCache.set(sid, comp.imageData);
     const rec = {
       sessionId: sid, date, slot, version: MAP_VERSION, sig, blob,
       zones: meas.zones, grid: meas.grid, samples: meas.samples,
       gains: comp.gains, exposure: comp.exposure, coverage: Math.round(comp.coverage * 1000) / 1000,
-      angles: items.map((i) => i.angle), missing: photos.length - items.length, createdAt: Date.now(),
+      angles: items.map((i) => i.angle), missing: photos.length - items.length, lite, ms: Math.round(performance.now() - t0), createdAt: Date.now(),
     };
-    await db.put('maps', rec);
+    try { await db.put('maps', rec); } catch (e) { throw stageError('Speichern', e); }
+    if (lite) diag.log('karte', `${sid}: verkleinert berechnet (${rec.ms} ms)`);
     return rec;
-  })().finally(() => running.delete(sid));
-  running.set(sid, job);
-  return job;
+  }
 }
 
 // Entschlüsselte Kartenbilder (für Fleck-Messungen), klein gehalten

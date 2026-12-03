@@ -17,6 +17,8 @@ import { FaceLandmarker, FilesetResolver } from '../vendor/mediapipe/vision_bund
 import { DISTANCE_OPTIONS } from './settings.js';
 import { kvGet, kvSet } from './db.js';
 import { processPhoto } from './photoproc.js';
+import * as diag from './diag.js';
+import { APP_VERSION } from './version.js';
 
 const MODEL_LOCAL = new URL('../models/face_landmarker.task', import.meta.url).href;
 const MODEL_REMOTE = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
@@ -41,7 +43,9 @@ const FRAME_MIN_PX = 6e6;   // ab dieser Videogröße wird das Videobild als Fot
 const VIDEO_MAX_PX = 5e7;   // größer wird das Video nie angefragt
 const PREVIEW = { width: { ideal: 1920 }, height: { ideal: 1440 } }; // Vorschau (iPhone: 1440×1920)
 const HIRES_GAIN = 1.5;     // Umschalten nur, wenn die volle Größe so viel mehr Bildpunkte hat
-const HIRES_MAX_MS = 4000;  // dauert das Umschalten länger, wird es auf diesem Gerät nicht mehr gemacht
+const HIRES_MAX_MS = 4000;  // länger = „langsam“ (nur vermerkt; abgeschaltet wird erst nach 2 Fehlern)
+const DARK_BELOW = 40;      // Bild so dunkel, dass kein Gesicht gefunden wird
+const STALL_MS = 2500;      // so lange kein neues Kamerabild → Kamera neu starten
 const SHOT_TIMEOUT = 25000; // so lange darf ein Foto samt Aufbereitung höchstens dauern
 const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const BIG_GAIN = 1.15;      // echtes Foto nur, wenn es mindestens so viel größer ist als das Videobild
@@ -136,6 +140,12 @@ async function createLandmarker(mode, onStatus) {
 }
 
 let landmarkerPromise = null;
+// Gesichtserkennung neu aufbauen (z. B. wenn sie auf dem iPhone hängen bleibt)
+export function resetLandmarker() {
+  const old = landmarkerPromise;
+  landmarkerPromise = null;
+  old?.then((lm) => { try { lm.close(); } catch {} }).catch(() => {});
+}
 export function loadLandmarker(onStatus) {
   if (!landmarkerPromise) {
     landmarkerPromise = createLandmarker('VIDEO', onStatus).catch((e) => {
@@ -286,6 +296,9 @@ async function runCapture(opts, resolve) {
   const detCtx = detCanvas.getContext('2d');
   let lightOn = false, lastShot = null, starting = false, lastLm = null, badSince = 0;
   let switchT = null; // Zeiten beim Kamerawechsel (für die Messwerte)
+  // Wachhund: steht das Kamerabild still oder hängt die Gesichtserkennung, wird neu gestartet
+  let lastFrameAt = performance.now(), lastLoopAt = 0, lastRestart = 0, detectErrors = 0;
+  let noFaceSince = 0, lastLmReset = 0, darkAt = 0, dark = false;
   let sharpHist = {};
   kvGet('sharpHist', {}).then((h) => { sharpHist = h || {}; }).catch(() => {});
   // Großes Kamerafoto: je Kamera merken, ob es auf diesem Gerät (und dieser iOS-Version) klappt
@@ -304,16 +317,18 @@ async function runCapture(opts, resolve) {
   let hires = {};
   kvGet('hiresGrab', {}).then((h) => {
     hires = h || {};
-    for (const k of Object.keys(hires)) if (hires[k].ua !== navigator.userAgent) delete hires[k];
+    // nach iOS- oder App-Update neu probieren (3.4.2: frühere „langsam“/„aus“-Vermerke verworfen)
+    for (const k of Object.keys(hires)) if (hires[k].ua !== navigator.userAgent || hires[k].ver !== APP_VERSION) delete hires[k];
   }).catch(() => {});
   function hiresUsable() {
     const e = hires[facing];
-    return !e || e.state === 'ok' || (e.state === 'open' && (e.fails || 0) < 2);
+    return !e || e.state === 'ok' || e.state === 'langsam' || (e.state === 'open' && (e.fails || 0) < 2);
   }
   function markHires(state, ms, dims) {
     const e = hires[facing] && hires[facing].ua === navigator.userAgent ? hires[facing] : { ua: navigator.userAgent, fails: 0 };
+    e.ver = APP_VERSION;
     if (state === 'error') { e.fails = (e.fails || 0) + 1; e.state = e.fails >= 2 ? 'fail' : 'open'; }
-    else e.state = state;
+    else { e.state = state; e.fails = 0; }
     e.ms = Math.round(ms);
     if (dims) { e.w = dims[0]; e.h = dims[1]; }
     hires[facing] = e;
@@ -408,6 +423,7 @@ async function runCapture(opts, resolve) {
       });
     } catch (e) {
       starting = false;
+      diag.log('kamera', `Start ${facing} fehlgeschlagen: ${diag.errText(e)}`);
       setMsg('Kein Kamerazugriff. In den iPhone-Einstellungen Kamera für diese App erlauben.');
       shutter.disabled = true;
       return false;
@@ -433,8 +449,49 @@ async function runCapture(opts, resolve) {
       } catch (e) { console.warn('Fotogrößen', e); }
     }
     await bigReady;
+    diag.log('kamera', `${rear() ? 'Rückkamera' : 'Frontkamera'} gestartet: ${video.videoWidth}×${video.videoHeight}`);
+    lastFrameAt = performance.now();
+    watchFrames();
     starting = false;
     return true;
+  }
+
+  // jedes neue Kamerabild vermerken (für den Wachhund)
+  let frameCb = false;
+  function watchFrames() {
+    if (frameCb || !video.requestVideoFrameCallback) return;
+    frameCb = true;
+    const cb = () => { lastFrameAt = performance.now(); if (running) video.requestVideoFrameCallback(cb); else frameCb = false; };
+    video.requestVideoFrameCallback(cb);
+  }
+  let lastVideoTime = -1;
+  async function restartCamera(reason) {
+    if (busy || starting || switching || finished) return;
+    busy = true;
+    lastRestart = performance.now();
+    okSince = 0; badSince = 0; history = []; setRing(0);
+    setMsg('Kamera hängt – wird neu gestartet …');
+    diag.log('kamera', `${reason} – Kamera neu gestartet (${rear() ? 'Rückkamera' : 'Frontkamera'})`);
+    try { await startCamera(); await firstFrame(); } finally { lastFrameAt = performance.now(); busy = false; }
+  }
+  async function restartLandmarker(reason) {
+    lastLmReset = performance.now();
+    diag.log('kamera', `${reason} – Gesichtserkennung neu gestartet`);
+    const was = landmarker;
+    landmarker = null;
+    resetLandmarker();
+    try { landmarker = await loadLandmarker(); } catch (e) { diag.log('kamera', `Gesichtserkennung: ${diag.errText(e)}`); landmarker = was; }
+    detectErrors = 0;
+  }
+  // mittlere Helligkeit des Erkennungsbildes (Mitte)
+  function frameBrightness() {
+    const sw = 24, sh = 32;
+    if (small.width !== sw || small.height !== sh) { small.width = sw; small.height = sh; }
+    sctx.drawImage(detCanvas, detCanvas.width * 0.2, detCanvas.height * 0.15, detCanvas.width * 0.6, detCanvas.height * 0.7, 0, 0, sw, sh);
+    const d = sctx.getImageData(0, 0, sw, sh).data;
+    let sum = 0;
+    for (let i = 0; i < d.length; i += 4) sum += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    return sum / (sw * sh);
   }
 
   // Letztes Bild unscharf stehen lassen, bis die andere Kamera ihr erstes Bild liefert
@@ -483,6 +540,7 @@ async function runCapture(opts, resolve) {
     const t3 = performance.now();
     hideFreeze();
     switchT = { t0, done: true, wait: Math.round(t1 - t0), gum: Math.round(t2 - t1), frame: Math.round(t3 - t2), total: Math.round(t3 - t0), face: null };
+    diag.log('kamera', `Wechsel ${switchT.total} ms (warten ${switchT.wait}, Kamera ${switchT.gum}, Bild ${switchT.frame})`);
     busy = false;
     switching = false;
   }
@@ -574,8 +632,15 @@ async function runCapture(opts, resolve) {
   function loop() {
     if (!running) return;
     raf = requestAnimationFrame(loop);
-    if (!landmarker || busy || finished || video.readyState < 2 || !current()) return;
     const now = performance.now();
+    if (now - lastLoopAt > 1000) lastFrameAt = now; // App war im Hintergrund – nicht als Hänger zählen
+    lastLoopAt = now;
+    if (!landmarker || busy || finished || starting || switching || !current()) return;
+    if (!video.requestVideoFrameCallback) { // ohne Bild-Rückmeldung: an der Videozeit erkennen
+      if (video.currentTime !== lastVideoTime) { lastVideoTime = video.currentTime; lastFrameAt = now; }
+    }
+    if (now - lastFrameAt > STALL_MS && now - lastRestart > 8000) { restartCamera(`Kamerabild stand ${Math.round((now - lastFrameAt) / 100) / 10} s still`); return; }
+    if (video.readyState < 2) return;
     if (now - lastRun < 70) return;
     lastRun = now;
     let res;
@@ -585,7 +650,11 @@ async function runCapture(opts, resolve) {
     const dw = Math.round(vw * k), dh = Math.round(vh * k);
     if (detCanvas.width !== dw || detCanvas.height !== dh) { detCanvas.width = dw; detCanvas.height = dh; }
     detCtx.drawImage(video, 0, 0, dw, dh);
-    try { res = landmarker.detectForVideo(detCanvas, Math.round(now)); } catch (e) { console.warn(e); return; }
+    try { res = landmarker.detectForVideo(detCanvas, Math.round(now)); detectErrors = 0; } catch (e) {
+      console.warn(e);
+      if (++detectErrors === 15) { setMsg('Gesichtserkennung hängt – wird neu gestartet …'); restartLandmarker(`Erkennung 15× fehlgeschlagen (${diag.errText(e)})`); }
+      return;
+    }
     evaluate(res, now);
   }
 
@@ -595,9 +664,16 @@ async function runCapture(opts, resolve) {
     if (!lm || !W || !H) {
       okSince = 0; badSince = 0; history = []; lastPose = null;
       oval.classList.remove('ok'); setRing(0);
-      setMsg(rear() ? 'Rückseite zum Gesicht drehen' : 'Gesicht in den Rahmen halten');
+      if (!noFaceSince) noFaceSince = now;
+      if (now - darkAt > 400) { darkAt = now; dark = frameBrightness() < DARK_BELOW; }
+      if (dark && !rear() && !lightOn) { lightOn = true; root.classList.add('light'); }
+      // lange kein Gesicht, obwohl das Bild hell genug ist: Erkennung einmal neu aufbauen
+      if (!dark && now - noFaceSince > 8000 && now - lastLmReset > 30000) restartLandmarker('8 s kein Gesicht gefunden');
+      if (dark) setMsg(rear() ? 'Zu dunkel – kein Gesicht zu erkennen. Zum Licht drehen oder Licht anmachen' : 'Zu dunkel – kein Gesicht zu erkennen. Mehr Licht');
+      else setMsg(rear() ? 'Kein Gesicht im Bild – Rückseite des Handys zum Gesicht drehen' : 'Gesicht in den Rahmen halten');
       return;
     }
+    noFaceSince = 0;
     const pose = computePose(lm, W, H);
     const img = measureImage(lm, W, H);
     if (switchT?.done && switchT.face == null) switchT.face = Math.round(now - switchT.t0);
@@ -680,18 +756,43 @@ async function runCapture(opts, resolve) {
       await new Promise((r) => setTimeout(r, 40));
     }
   }
-  function centerBrightness(c) {
-    const t = document.createElement('canvas');
-    t.width = 32; t.height = 32;
-    const g = t.getContext('2d', { willReadFrequently: true });
-    g.drawImage(c, c.width * 0.3, c.height * 0.3, c.width * 0.4, c.height * 0.4, 0, 0, 32, 32);
-    const d = g.getImageData(0, 0, 32, 32).data;
-    let sum = 0;
-    for (let i = 0; i < d.length; i += 4) sum += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-    return sum / (d.length / 4);
-  }
 
-  // Video kurz auf die volle Größe stellen, ein Bild nehmen, zurückstellen → Canvas oder null
+
+  // Helligkeit und Farbe im Gesicht (bzw. in der Bildmitte) – zum Vergleich vor/nach dem Umschalten
+  const statC = document.createElement('canvas');
+  statC.width = 24; statC.height = 24;
+  const statG = statC.getContext('2d', { willReadFrequently: true });
+  function lightStats(src) {
+    const W = src.videoWidth || src.width, H = src.videoHeight || src.height;
+    if (!W || !H) return null;
+    let x0 = 0.3, y0 = 0.3, x1 = 0.7, y1 = 0.7;
+    const lm = lastLm?.lm;
+    if (lm && performance.now() - lastPoseAt < 1500) {
+      x0 = Math.min(lm[234].x, lm[454].x); x1 = Math.max(lm[234].x, lm[454].x);
+      y0 = lm[10].y; y1 = lm[152].y;
+      const dx = (x1 - x0) * 0.2, dy = (y1 - y0) * 0.15;
+      x0 += dx; x1 -= dx; y0 += dy; y1 -= dy;
+    }
+    try {
+      statG.drawImage(src, x0 * W, y0 * H, Math.max(1, (x1 - x0) * W), Math.max(1, (y1 - y0) * H), 0, 0, 24, 24);
+      const d = statG.getImageData(0, 0, 24, 24).data;
+      let r = 0, g = 0, b = 0;
+      for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; }
+      const n = d.length / 4;
+      r /= n; g /= n; b /= n;
+      return { y: 0.299 * r + 0.587 * g + 0.114 * b, rg: r / Math.max(1, g), bg: b / Math.max(1, g) };
+    } catch { return null; }
+  }
+  function lightClose(a, ref) {
+    if (!a || !ref || ref.y < 5) return true;
+    return a.y > 0.8 * ref.y && a.y < 1.25 * ref.y && Math.abs(a.rg - ref.rg) < 0.08 * ref.rg && Math.abs(a.bg - ref.bg) < 0.1 * ref.bg;
+  }
+  const fmtL = (a) => (a ? `Hell ${Math.round(a.y)}, R/G ${a.rg.toFixed(2)}, B/G ${a.bg.toFixed(2)}` : '–');
+
+  // Video kurz auf die volle Größe stellen, warten bis Belichtung und Farbe wieder wie in der
+  // Vorschau sind, ein Bild nehmen, zurückstellen → { canvas, method } oder null.
+  // 3.4.2: Weicht das Licht danach noch ab, wird das Vorschaubild genommen (gleiches Licht wie die
+  // anderen Fotos ist wichtiger als die Auflösung).
   async function grabHires() {
     if (!track || !hiresUsable()) return null;
     const cap = track.getCapabilities?.() || {};
@@ -699,34 +800,51 @@ async function runCapture(opts, resolve) {
     if (mw * mh > VIDEO_MAX_PX) { const k = Math.sqrt(VIDEO_MAX_PX / (mw * mh)); mw = Math.floor(mw * k); mh = Math.floor(mh * k); }
     const vw = video.videoWidth, vh = video.videoHeight;
     if (!vw || mw * mh < HIRES_GAIN * vw * vh) return null;
-    const ref = centerBrightnessOfVideo();
+    const ref = lightStats(video);
+    const pre = grabFrameCanvas(); // Vorschaubild als Ersatz
     const t0 = performance.now();
-    let c = null;
+    let c = null, err = null, st = null, waited = 0;
     try {
       await withTimeout(track.applyConstraints({ width: { ideal: mw }, height: { ideal: mh } }), 3000);
       await waitUntil(() => video.videoWidth * video.videoHeight >= 0.8 * mw * mh, 3000);
-      await nextFrames(4); // Belichtung nach dem Umschalten kurz nachziehen lassen
-      c = grabFrameCanvas();
-      if (c && ref && centerBrightness(c) < 0.65 * ref) { // noch zu dunkel → etwas länger warten
-        c.width = 0; c.height = 0;
-        await nextFrames(8);
-        c = grabFrameCanvas();
+      await nextFrames(3);
+      // bis zu 1,5 s warten, bis Helligkeit/Farbe ruhig sind und zur Vorschau passen
+      const until = performance.now() + 1500;
+      let prev = null;
+      for (;;) {
+        await nextFrames(1);
+        waited++;
+        st = lightStats(video);
+        const calm = prev && st && Math.abs(st.y - prev.y) < 0.03 * prev.y + 1 && Math.abs(st.rg - prev.rg) < 0.015 && Math.abs(st.bg - prev.bg) < 0.015;
+        if ((calm && lightClose(st, ref)) || performance.now() > until) break;
+        prev = st;
       }
+      c = grabFrameCanvas();
     } catch (e) {
+      err = e;
       console.warn('Volle Auflösung', e);
       if (c) { c.width = 0; c.height = 0; }
       c = null;
     } finally {
-      withTimeout(track.applyConstraints(PREVIEW), 3000).catch((e) => console.warn('Vorschau zurück', e));
+      withTimeout(track.applyConstraints(PREVIEW), 3000).catch((e) => { console.warn('Vorschau zurück', e); diag.log('kamera', `Vorschau zurückstellen: ${diag.errText(e)}`); });
     }
     const ms = performance.now() - t0;
-    if (!c) markHires('error', ms);
-    else if (ms > HIRES_MAX_MS) markHires('langsam', ms, [c.width, c.height]);
-    else markHires('ok', ms, [c.width, c.height]);
-    return c;
-  }
-  function centerBrightnessOfVideo() {
-    try { return video.videoWidth ? centerBrightness(video) : 0; } catch { return 0; }
+    if (!c) {
+      markHires('error', ms);
+      diag.log('foto', `Volle Auflösung fehlgeschlagen (${Math.round(ms)} ms): ${diag.errText(err || 'leeres Bild')}`);
+      return pre ? { canvas: pre, method: 'frame' } : null;
+    }
+    markHires(ms > HIRES_MAX_MS ? 'langsam' : 'ok', ms, [c.width, c.height]);
+    const got = lightStats(c);
+    if (!lightClose(got, ref)) {
+      diag.log('foto', `Licht nach dem Umschalten anders (vorher ${fmtL(ref)}, danach ${fmtL(got)}) – Vorschaubild genommen`);
+      c.width = 0; c.height = 0;
+      if (pre) return { canvas: pre, method: 'frame-licht' };
+      return null;
+    }
+    if (pre) { pre.width = 0; pre.height = 0; }
+    if (ms > HIRES_MAX_MS) diag.log('foto', `Volle Auflösung langsam: ${Math.round(ms)} ms`);
+    return { canvas: c, method: 'frame-hires' };
   }
 
   async function capturePhoto() {
@@ -734,10 +852,12 @@ async function runCapture(opts, resolve) {
       const c = grabFrameCanvas();
       if (c) return { src: c, method: 'frame' };
     }
-    const hc = await grabHires();
-    if (hc) return { src: hc, method: 'frame-hires' };
-    if (imageCapture) {
-      try { return { src: await imageCapture.takePhoto(), method: 'takePhoto' }; } catch (e) { console.warn('takePhoto', e); }
+    const h = await grabHires();
+    if (h) return { src: h.canvas, method: h.method };
+    // iPhone: kein takePhoto() mehr – das iPhone bearbeitet Kamerafotos anders (Licht/Farben)
+    // als das Videobild der übrigen Fotos; gleiche Größe wie die Vorschau ohnehin
+    if (imageCapture && !IS_IOS) {
+      try { return { src: await imageCapture.takePhoto(), method: 'takePhoto' }; } catch (e) { console.warn('takePhoto', e); diag.log('foto', `takePhoto: ${diag.errText(e)}`); }
     }
     const c = grabFrameCanvas();
     if (c) return { src: c, method: 'frame' };
@@ -836,10 +956,12 @@ async function runCapture(opts, resolve) {
       };
     } catch (e) {
       console.error(e);
+      diag.log('foto', `${angle} (${rear() ? 'Rückkamera' : 'Frontkamera'}${manual ? ', von Hand' : ''}) fehlgeschlagen: ${diag.errText(e)}`);
       setMsg('Foto fehlgeschlagen: ' + (e.message || e));
       busy = false;
       return;
     }
+    diag.log('foto', `${angle} ${rear() ? 'Rückkamera' : 'Frontkamera'}${manual ? ', von Hand' : ''}: ${meta.method} ${meta.photoW}×${meta.photoH}, Gesicht ${meta.faceFrom || 'nicht gefunden'}, Schärfe ${Math.round(meta.sharpness)}${meta.retried ? ', 2. Versuch' : ''}`);
     if (!running) return;
     if (angle === 'vorne' && pose && !manual) sessionFrontPitch = pose.pitch;
     try {

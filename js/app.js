@@ -592,7 +592,7 @@ actions['photo-view'] = async (el) => {
     `${fmtDayShort(p.date)} ${SLOT_LABEL[p.slot]}, ${fmtTime(p.takenAt)} Uhr`,
     m.camera ? (m.camera === 'environment' ? 'Rückkamera' : 'Frontkamera') : null,
     m.photoW ? `Foto ${m.photoW}×${m.photoH}${m.crop ? `, Gesicht ${p.width}×${p.height}` : ''}` : (p.width ? `${p.width}×${p.height}` : null),
-    m.method === 'takePhoto' ? 'Kamerafoto' : m.method === 'frame-hires' ? 'Videobild, volle Größe' : 'Videobild',
+    m.method === 'takePhoto' ? 'Kamerafoto' : m.method === 'frame-hires' ? 'Videobild, volle Größe' : m.method === 'frame-licht' ? 'Videobild (Vorschaugröße – Licht wich in voller Größe ab)' : 'Videobild',
     m.sharpness != null ? `Schärfe ${Math.round(m.sharpness)}${m.sharpnessRef ? ` (üblich ${Math.round(m.sharpnessRef)})` : ''}${m.retried ? ', einmal wiederholt' : ''}` : null,
     m.manual ? 'manuell ausgelöst' : (m.autoGuided ? 'automatisch ausgelöst' : null),
     m.yaw != null ? `Drehung ${m.yaw}°, Neigung ${Math.round((m.pitch - (m.pitchRef || 0)) * 10) / 10}°, Abstand ${m.faceSize}` : null,
@@ -702,7 +702,7 @@ actions['feel-del'] = async (el) => {
 // GESICHTSKARTE (Version 2)
 // ---------------------------------------------------------------------------
 const MAP_PENDING = new Set();
-const MAP_FAILED = new Set();
+const MAP_FAILED = new Map(); // sid → { msg, at, tries }
 function fmtNum(x, d = 1) { return Number(x).toFixed(d).replace('.', ','); }
 function dayDiff(a, b) {
   const pa = a.split('-').map(Number), pb = b.split('-').map(Number);
@@ -712,10 +712,17 @@ function dayDiff(a, b) {
 function kickMap(s, opts) {
   if (MAP_PENDING.has(s) || (MAP_FAILED.has(s) && !opts?.force)) return;
   MAP_PENDING.add(s);
+  const tries = (MAP_FAILED.get(s)?.tries || 0) + 1;
   MAP_FAILED.delete(s);
   import('./analysis.js')
     .then((an) => an.ensureMap(s, opts))
-    .catch((e) => { console.error(e); MAP_FAILED.add(s); toast('Gesichtskarte: ' + (e.message || e), 5000); })
+    .catch((e) => {
+      console.error(e);
+      const msg = e?.message || String(e);
+      MAP_FAILED.set(s, { msg, at: Date.now(), tries });
+      import('./diag.js').then((d) => d.log('karte', `${s}: fehlgeschlagen (Versuch ${tries}) – ${msg}`)).catch(() => {});
+      toast('Gesichtskarte: ' + msg, 6000);
+    })
     .finally(() => {
       MAP_PENDING.delete(s);
       const here = (state.tab === 'heute' && sid(state.date, state.slot) === s) || state.tab === 'auswertung';
@@ -884,12 +891,16 @@ async function mapCardHtml(date, slot, photos, ctx) {
   const sig = photos.map((p) => p.id).sort().join(',');
   const head = `<div class="card-head"><div class="card-title">Gesichtskarte</div><div class="card-sub">${SLOT_LABEL[slot]}</div></div>`;
   if (!map || map.sig !== sig || map.version !== MAP_VERSION) {
-    if (MAP_FAILED.has(s)) {
-      return `<section class="card">${head}<p class="hint">Die Karte konnte nicht berechnet werden. Beim ersten Mal braucht die Gesichtserkennung Internet.</p>
+    const fail = MAP_FAILED.get(s);
+    if (fail) {
+      const net = /laden|fetch|network|netz/i.test(fail.msg) ? ' Beim ersten Mal braucht die Gesichtserkennung Internet.' : '';
+      return `<section class="card">${head}<p class="hint">Die Karte konnte nicht berechnet werden.${net}</p>
+        <p class="hint small">Grund: ${esc(fail.msg)}<br>${fail.tries > 1 ? `Versuch ${fail.tries}, ` : ''}zuletzt um ${fmtTime(fail.at)} Uhr</p>
         <button class="btn small block" data-action="map-retry" data-sid="${s}">Erneut versuchen</button></section>`;
     }
     kickMap(s);
-    return `<section class="card">${head}<p class="hint">Wird aus den Fotos berechnet … Das dauert einige Sekunden.</p><div class="map-wrap loading-map"></div></section>`;
+    const queued = MAP_PENDING.size > 1 ? ' Andere Karten werden gerade auch berechnet – sie kommen nacheinander dran.' : '';
+    return `<section class="card">${head}<p class="hint">Wird aus den Fotos berechnet … Das dauert einige Sekunden.${queued}</p><div class="map-wrap loading-map"></div></section>`;
   }
   if (map.error) {
     return `<section class="card">${head}<p class="hint">${esc(map.error)} Das Gesicht sollte gut zu sehen sein – nimm die Fotos bei Bedarf neu auf.</p>
@@ -925,7 +936,7 @@ async function mapCardHtml(date, slot, photos, ctx) {
   </section>`;
 }
 
-actions['map-retry'] = (el) => { kickMap(el.dataset.sid, { force: true }); render(); };
+actions['map-retry'] = (el) => { kickMap(el.dataset.sid, { force: true }); toast('Karte wird neu berechnet …', 2500); render(); };
 actions['map-view'] = (el) => openMapViewer(el.dataset.sid);
 
 actions['map-edit'] = async (el) => {
@@ -1682,7 +1693,29 @@ VIEWS.einstellungen = async () => {
     <button class="btn block small" style="margin-top:8px" data-action="maps-rebuild">Gesichtskarten neu berechnen</button>
   </section>`;
 
+  const dg = await import('./diag.js');
+  const log = (await dg.entries()).slice().reverse();
+  const KIND = { kamera: 'Kamera', foto: 'Foto', karte: 'Karte', erkennung: 'Erkennung' };
+  h += `<section class="card"><div class="card-head"><div class="card-title">Protokoll</div><div class="card-sub">${log.length} Einträge</div></div>
+    <p class="small muted" style="margin:0 0 8px">Was bei Fotos und Gesichtskarten passiert ist, mit Fehlern. Bleibt auf dem iPhone. Bei Problemen „Kopieren“ und mir in den Chat einfügen.</p>
+    ${log.length ? `<div class="diaglog">${log.slice(0, 40).map((e) => `<div><span class="t">${esc(fmtDayShort(new Date(e.t).toISOString().slice(0, 10)))} ${fmtTime(e.t)}</span> <b>${esc(KIND[e.kind] || e.kind)}</b> ${esc(e.msg)}</div>`).join('')}</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px"><button class="btn small" data-action="diag-copy">Kopieren</button><button class="btn small" data-action="diag-clear">Leeren</button></div>` : '<p class="hint">Noch keine Einträge.</p>'}
+  </section>`;
+
   return h;
+};
+
+actions['diag-copy'] = async () => {
+  const dg = await import('./diag.js');
+  const list = await dg.entries();
+  const text = `Skincare ${APP_VERSION} · ${navigator.userAgent}\n` + list.map((e) => `${new Date(e.t).toLocaleString('de-DE')} [${e.kind}] ${e.msg}`).join('\n');
+  try { await navigator.clipboard.writeText(text); toast('Protokoll kopiert'); }
+  catch { toast('Kopieren ging nicht – bitte Screenshot machen', 4000); }
+};
+actions['diag-clear'] = async () => {
+  const dg = await import('./diag.js');
+  await dg.clear();
+  render();
 };
 
 changes.angle = async (el) => {

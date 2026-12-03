@@ -549,3 +549,9 @@ textarea.input { min-height: 140px; resize: vertical; line-height: 1.4; }
 .add-bar .btn { padding: 10px 6px; min-height: 52px; white-space: normal; line-height: 1.2; font-size: 15px; text-align: center; }
 .ps-buttons { display: grid; grid-template-columns: auto 1fr; gap: 8px; margin: 10px 0 6px; }
 .ps-buttons .btn { white-space: nowrap; }
+
+/* Protokoll (3.4.2) */
+.diaglog { max-height: 260px; overflow-y: auto; font-size: 12.5px; line-height: 1.4; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: var(--bg); }
+.diaglog > div { padding: 3px 0; border-bottom: 1px solid var(--line); word-break: break-word; }
+.diaglog > div:last-child { border-bottom: 0; }
+.diaglog .t { color: var(--ink-2); font-variant-numeric: tabular-nums; }
