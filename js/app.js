@@ -954,6 +954,7 @@ async function mapCardHtml(date, slot, photos, ctx) {
     <p class="hint small">Karte antippen: vergrößern und Pickel oder Pickelmale markieren.</p>
     ${miss}${status}
     <button class="btn block small" data-action="map-view" data-sid="${s}">Groß ansehen und Verlauf</button>
+    <button class="linkbtn small" style="display:block;margin:10px auto 0" data-action="map-retry" data-sid="${s}">Karte neu berechnen</button>
   </section>`;
 }
 
@@ -967,7 +968,7 @@ actions['map-edit'] = async (el) => {
   const [an, me] = await Promise.all([import('./analysis.js'), import('./mapedit.js')]);
   const url = URL.createObjectURL(map.blob);
   await me.openMapEditor({
-    sid: sidv, date: map.date, slot: map.slot, mapUrl: url,
+    sid: sidv, date: map.date, slot: map.slot, mapUrl: url, frame: map.frame || null,
     zoneAt: an.zoneAt, pimplesAt: an.pimplesAt, loadPimples: an.loadPimples,
     loadSuggestions: async () => (state.settings.detect === false ? [] : (await import('./suggest.js')).openSuggestions(sidv)),
     onSuggestion: (x, refresh) => openSuggestionReview(sidv, { startId: x.id, onDone: refresh }),

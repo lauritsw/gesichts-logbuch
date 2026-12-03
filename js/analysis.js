@@ -13,6 +13,7 @@ import { ZONE_KEYS } from './facemesh-data.js';
 import { chromophoreVectors, chromophores, median, mad, mean, pctChange, meanCI } from './color.js';
 import { todayStr } from './util.js';
 import { firstUse } from './knowledge.js';
+import { alignToRef, warpMap, toRefFrame } from './align.js';
 import { activeGroup } from './inci.js';
 
 
@@ -48,6 +49,106 @@ function stageError(stage, e) {
   err.stage = stage;
   return err;
 }
+// Fotos einer Sitzung → zusammengesetzte (noch nicht ausgerichtete) Karte
+async function composeSession(sid, photos, force) {
+  let landmarker = null;
+  const items = [], lost = [];
+  for (const ph of photos) {
+    let lm = ph.analysis?.lm;
+    // 3.4.3: Fotos ohne Gesichtspunkte nicht für immer ausschließen – bei „Erneut berechnen“
+    // und nach diesem Update noch einmal suchen (früher blieb ein Fehlschlag gespeichert)
+    if (!ph.analysis || (!lm && (force || (ph.analysis.v || 1) < 2))) {
+      try { landmarker = landmarker || await loadImageLandmarker(); } catch (e) { throw stageError('Gesichtserkennung laden', e); }
+      const can = await loadPhotoCanvas(ph.blob);
+      try { lm = await detectLandmarks(can, landmarker); } catch (e) { throw stageError('Gesichtspunkte finden', e); } finally { can.width = can.height = 0; }
+      let src = 'foto';
+      if (!lm && ph.lmCapture) { lm = ph.lmCapture; src = 'aufnahme'; } // Punkte von der Aufnahme
+      ph.analysis = { lm, found: !!lm, at: Date.now(), v: 2, src };
+      await db.put('photos', ph);
+      if (src === 'aufnahme') diag.log('karte', `${sid}: ${ph.angle} – Gesichtspunkte aus der Aufnahme übernommen`);
+    }
+    if (!lm) lost.push(ph.angle);
+    // Fotos werden erst beim Zusammensetzen einzeln in voller Größe geladen
+    if (lm) items.push({ id: ph.id, angle: ph.angle, lm, aspect: ph.width && ph.height ? ph.width / ph.height : 0, blob: ph.blob });
+  }
+  if (!items.length) return { items, lost, comp: null };
+  let comp, lite = false;
+  try {
+    comp = await composeMap(items.map((i) => ({ ...i, load: () => loadPhotoCanvas(i.blob, PHOTO_MAX) })));
+  } catch (e) {
+    // meist zu wenig Speicher: noch einmal mit Fotos auf 2048 Pixel verkleinert
+    diag.log('karte', `${sid}: volle Größe fehlgeschlagen (${diag.errText(e)}) – zweiter Versuch verkleinert`);
+    lite = true;
+    try {
+      comp = await composeMap(items.map((i) => ({ ...i, load: () => loadPhotoCanvas(i.blob, 2048) })));
+    } catch (e2) { throw stageError('Zusammensetzen', e2); }
+  }
+  return { items, lost, comp, lite };
+}
+
+// ---------- Bezugskarte (3.5.0) ----------
+// Alle Karten werden an einer festen Bezugskarte ausgerichtet, damit dieselbe Hautstelle an jedem
+// Tag an derselben Stelle liegt. Gewählt wird einmal die Fotoserie mit dem schärfsten Frontfoto
+// (vollständige Serien zuerst); das Bild bleibt gespeichert (kv mapRefImg, nicht im Backup –
+// nach einer Wiederherstellung wird es aus derselben Serie neu gebildet).
+let refImgCache = null;
+async function refImageData(ref) {
+  if (refImgCache?.at === ref.at) return refImgCache.img;
+  const img = await blobToImageData(ref.blob);
+  refImgCache = { at: ref.at, img };
+  return img;
+}
+export async function currentRef() { return db.kvGet('mapRef'); }
+async function getRef(sid, sig, own) {
+  const ref = await db.kvGet('mapRef');
+  const sids = await db.photoSessionIds();
+  if (ref) {
+    const blob = await db.kvGet('mapRefImg');
+    if (blob) return { ...ref, blob };
+    if (ref.sid === sid) {
+      const b = await imageDataToBlob(own.imageData);
+      await db.kvSet('mapRefImg', b);
+      return { ...ref, blob: b };
+    }
+    if (sids.has(ref.sid)) {
+      const photos = await db.getAllByIndex('photos', 'session', ref.sid);
+      const cs = await composeSession(ref.sid, photos, false);
+      if (cs.comp) {
+        const b = await imageDataToBlob(cs.comp.imageData);
+        await db.kvSet('mapRefImg', b);
+        diag.log('karte', `Bezugskarte ${ref.sid} neu gebildet`);
+        return { ...ref, blob: b };
+      }
+    }
+    diag.log('karte', `Bezugskarte ${ref.sid} nicht mehr vorhanden – neue wird gewählt`);
+  }
+  // neue Bezugskarte wählen
+  const photos = await db.getAll('photos');
+  const by = new Map();
+  for (const p of photos) { if (!by.has(p.sessionId)) by.set(p.sessionId, []); by.get(p.sessionId).push(p); }
+  let best = sid, bestScore = -1;
+  for (const [s, list] of by) {
+    const front = list.find((p) => p.angle === 'vorne');
+    if (!front) continue;
+    const score = (list.length >= 3 ? 1000 : 0) + (front.meta?.sharpness || 0);
+    if (score > bestScore) { bestScore = score; best = s; }
+  }
+  let img = null, refSig = sig;
+  if (best === sid) img = own.imageData;
+  else {
+    const list = by.get(best).sort((a, b) => (a.id < b.id ? -1 : 1));
+    const cs = await composeSession(best, list, false);
+    if (cs.comp) { img = cs.comp.imageData; refSig = list.map((p) => p.id).sort().join(','); }
+    else { img = own.imageData; best = sid; }
+  }
+  const blob = await imageDataToBlob(img);
+  const rec = { sid: best, sig: refSig, at: Date.now() };
+  await db.kvSet('mapRefImg', blob);
+  await db.kvSet('mapRef', rec);
+  diag.log('karte', `Bezugskarte gewählt: ${best}`);
+  return { ...rec, blob };
+}
+
 async function buildMap(sid, { force = false } = {}) {
   {
     const photos = await db.getAllByIndex('photos', 'session', sid);
@@ -56,44 +157,26 @@ async function buildMap(sid, { force = false } = {}) {
     const sig = photos.map((p) => p.id).sort().join(',');
     if (!force && old && old.version === MAP_VERSION && old.sig === sig) return old;
     const [date, slot] = [photos[0].date, photos[0].slot];
-    let landmarker = null;
-    const items = [], lost = [];
-    for (const ph of photos) {
-      let lm = ph.analysis?.lm;
-      // 3.4.3: Fotos ohne Gesichtspunkte nicht für immer ausschließen – bei „Erneut berechnen“
-      // und nach diesem Update noch einmal suchen (früher blieb ein Fehlschlag gespeichert)
-      if (!ph.analysis || (!lm && (force || (ph.analysis.v || 1) < 2))) {
-        try { landmarker = landmarker || await loadImageLandmarker(); } catch (e) { throw stageError('Gesichtserkennung laden', e); }
-        const can = await loadPhotoCanvas(ph.blob);
-        try { lm = await detectLandmarks(can, landmarker); } catch (e) { throw stageError('Gesichtspunkte finden', e); } finally { can.width = can.height = 0; }
-        let src = 'foto';
-        if (!lm && ph.lmCapture) { lm = ph.lmCapture; src = 'aufnahme'; } // Punkte von der Aufnahme
-        ph.analysis = { lm, found: !!lm, at: Date.now(), v: 2, src };
-        await db.put('photos', ph);
-        if (src === 'aufnahme') diag.log('karte', `${sid}: ${ph.angle} – Gesichtspunkte aus der Aufnahme übernommen`);
-      }
-      if (!lm) lost.push(ph.angle);
-      // Fotos werden erst beim Zusammensetzen einzeln in voller Größe geladen
-      if (lm) items.push({ id: ph.id, angle: ph.angle, lm, aspect: ph.width && ph.height ? ph.width / ph.height : 0, blob: ph.blob });
-    }
-    if (!items.length) {
+    const t0 = performance.now();
+    const { items, lost, comp, lite } = await composeSession(sid, photos, force);
+    if (!comp) {
       diag.log('karte', `${sid}: auf keinem Foto ein Gesicht erkannt`);
       const rec = { sessionId: sid, date, slot, version: MAP_VERSION, sig, error: 'Auf den Fotos wurde kein Gesicht erkannt.', createdAt: Date.now() };
       await db.put('maps', rec);
       return rec;
     }
-    const t0 = performance.now();
-    let comp, lite = false;
+    // an der Bezugskarte ausrichten
+    let frame = null, align = null, alignInfo = null;
     try {
-      comp = await composeMap(items.map((i) => ({ ...i, load: () => loadPhotoCanvas(i.blob, PHOTO_MAX) })));
-    } catch (e) {
-      // meist zu wenig Speicher: noch einmal mit Fotos auf 2048 Pixel verkleinert
-      diag.log('karte', `${sid}: volle Größe fehlgeschlagen (${diag.errText(e)}) – zweiter Versuch verkleinert`);
-      lite = true;
-      try {
-        comp = await composeMap(items.map((i) => ({ ...i, load: () => loadPhotoCanvas(i.blob, 2048) })));
-      } catch (e2) { throw stageError('Zusammensetzen', e2); }
-    }
+      const ref = await getRef(sid, sig, comp);
+      frame = ref.at;
+      if (!(ref.sid === sid && ref.sig === sig)) {
+        const mask = zoneMask();
+        const r = alignToRef(comp.imageData, await refImageData(ref), mask);
+        alignInfo = { blocks: r.blocks, before: Math.round(r.before * 1000) / 1000, after: Math.round(r.after * 1000) / 1000, px: Math.round(r.mean * MAP_SIZE), used: r.used, ms: r.ms };
+        if (r.used) { comp.imageData = warpMap(comp.imageData, r.field, mask); align = r.field; }
+      }
+    } catch (e) { diag.log('karte', `${sid}: Ausrichten fehlgeschlagen – ${diag.errText(e)}`); }
     const nMaps = await db.count('maps');
     let meas, blob;
     try {
@@ -101,22 +184,22 @@ async function buildMap(sid, { force = false } = {}) {
       blob = await imageDataToBlob(comp.imageData);
       if (!blob) throw new Error('Kartenbild ließ sich nicht speichern');
     } catch (e) { throw stageError('Auswerten', e); }
-    imageCache.set(sid, comp.imageData);
     const share = Object.entries(comp.share || {}).map(([a, v]) => `${a} ${v} %`).join(', ');
-    diag.log('karte', `${sid}: berechnet aus ${share}${lost.length ? ` – ohne ${lost.join(', ')} (kein Gesicht erkannt)` : ''}${lite ? ', verkleinert' : ''}, ${Math.round(performance.now() - t0)} ms`);
+    const al = alignInfo ? (alignInfo.used ? `, ausgerichtet (im Mittel ${alignInfo.px} px verschoben, Übereinstimmung ${alignInfo.before} → ${alignInfo.after})` : `, nicht ausgerichtet (${alignInfo.blocks} Stellen, ${alignInfo.before} → ${alignInfo.after})`) : ', Bezugskarte';
+    diag.log('karte', `${sid}: berechnet aus ${share}${lost.length ? ` – ohne ${lost.join(', ')} (kein Gesicht erkannt)` : ''}${al}${lite ? ', verkleinert' : ''}, ${Math.round(performance.now() - t0)} ms`);
     const rec = {
-      sessionId: sid, date, slot, version: MAP_VERSION, sig, blob, share: comp.share, lostAngles: lost,
+      sessionId: sid, date, slot, version: MAP_VERSION, sig, blob, share: comp.share, lostAngles: lost, frame, align, alignInfo,
+      exposure: comp.exposure, gains: comp.gains, coverage: Math.round(comp.coverage * 1000) / 1000,
       zones: meas.zones, grid: meas.grid, samples: meas.samples,
-      gains: comp.gains, exposure: comp.exposure, coverage: Math.round(comp.coverage * 1000) / 1000,
       angles: items.map((i) => i.angle), missing: photos.length - items.length, lite, ms: Math.round(performance.now() - t0), createdAt: Date.now(),
     };
     try { await db.put('maps', rec); } catch (e) { throw stageError('Speichern', e); }
-    if (lite) diag.log('karte', `${sid}: verkleinert berechnet (${rec.ms} ms)`);
+    imageCache.set(sid, comp.imageData);
+    if (imageCache.size > 4) imageCache.delete(imageCache.keys().next().value);
     return rec;
   }
 }
 
-// Entschlüsselte Kartenbilder (für Fleck-Messungen), klein gehalten
 const imageCache = new Map();
 async function mapImage(map) {
   if (imageCache.has(map.sessionId)) return imageCache.get(map.sessionId);
@@ -142,7 +225,43 @@ export function firstSessionHasPhotos(sids, p) {
 
 export async function loadPimples() {
   const [all, sids] = await Promise.all([db.getAll('pimples'), db.photoSessionIds()]);
+  await migrateFrames(all);
   return all.filter((p) => firstSessionHasPhotos(sids, p));
+}
+
+// 3.5.0: Markierungen und Vorschläge, die auf einer noch nicht ausgerichteten Karte gesetzt wurden,
+// einmal auf die Bezugskarte umrechnen – sobald die Karte ihres Tages ausgerichtet vorliegt.
+let migrating = null;
+async function migrateFrames(pimples) {
+  while (migrating) await migrating; // nicht doppelt gleichzeitig
+  migrating = migrateNow(pimples).finally(() => { migrating = null; });
+  return migrating;
+}
+async function migrateNow(pimples) {
+  const ref = await db.kvGet('mapRef');
+  if (!ref) return;
+  const fresh = new Map((await db.getAll('pimples')).map((p) => [p.id, p]));
+  const todoP = pimples.filter((p) => !p.frame && !fresh.get(p.id)?.frame);
+  const sugs = (await db.getAll('suggestions')).filter((s) => !s.frame && s.status === 'offen');
+  if (!todoP.length && !sugs.length) return;
+  const maps = new Map((await db.getAll('maps')).filter((m) => m.blob && m.version === MAP_VERSION && m.frame === ref.at).map((m) => [m.sessionId, m]));
+  let n = 0;
+  for (const p of todoP) {
+    const m = maps.get(`${p.firstDate}_${p.firstSlot}`) || maps.get(`${p.firstDate}_morgen`) || maps.get(`${p.firstDate}_abend`);
+    if (!m) continue;
+    const q = toRefFrame(m.align, p.u, p.v);
+    p.u = Math.round(q.u * 1e4) / 1e4; p.v = Math.round(q.v * 1e4) / 1e4; p.frame = ref.at;
+    p.marks = {}; // Messungen an der neuen Stelle wiederholen
+    await db.put('pimples', p);
+    n++;
+  }
+  for (const s of sugs) {
+    const m = maps.get(s.sessionId);
+    if (!m) continue;
+    const q = toRefFrame(m.align, s.u, s.v);
+    await db.put('suggestions', { ...s, u: Math.round(q.u * 1e4) / 1e4, v: Math.round(q.v * 1e4) / 1e4, frame: ref.at });
+  }
+  if (n) diag.log('karte', `${n} Markierung${n > 1 ? 'en' : ''} auf die Bezugskarte umgerechnet`);
 }
 
 // ---------------------------------------------------------------------------

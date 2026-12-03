@@ -51,7 +51,7 @@ export async function buildBackup() {
     dbVersion: DB_VERSION,
     appVersion: APP_VERSION,
     createdAt: new Date(now).toISOString(),
-    stores: { days, sessions, feelings, products, pimples, suggestions, kv: kv.filter((r) => r.key !== 'lastBackupAt') },
+    stores: { days, sessions, feelings, products, pimples, suggestions, kv: kv.filter((r) => r.key !== 'lastBackupAt' && r.key !== 'mapRefImg') }, // Bild der Bezugskarte wird neu gebildet
     photos: [],
   };
   const files = [];

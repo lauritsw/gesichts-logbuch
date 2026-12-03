@@ -11,7 +11,7 @@ import { LIN, labLin, odPlane, median } from './color.js';
 
 export const MAP_SIZE = 2048; // 3.3: doppelt so fein (vorher 1024), Fotos in voller Größe
 export const PIMPLE_TYPES = ['Mitesser offen', 'Mitesser geschlossen', 'Papel', 'Pustel', 'Knoten', 'Zyste', 'Weiß nicht'];
-export const MAP_VERSION = 4; // 3.4.1: ein Foto je Fläche, Frontfoto bevorzugt, örtlicher Helligkeitsausgleich
+export const MAP_VERSION = 5; // 3.5.0: an der Bezugskarte ausgerichtet (3.4.1: ein Foto je Fläche, Frontfoto bevorzugt)
 export const GRID = 64;
 const MEAS_STEP = 2; // Zonen/Raster: jedes 2. Pixel messen – gleich viele Werte wie früher bei 1024
 const SAMPLE_STEP = MEAS_STEP * Math.max(2, Math.round(MAP_SIZE / 320)); // etwa gleich viele Proben wie früher

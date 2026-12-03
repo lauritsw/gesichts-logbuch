@@ -234,7 +234,7 @@ export async function openMapEditor(opts) {
     if (u < 0 || u > 1 || v < 0 || v > 1) return;
     const zone = opts.zoneAt(u, v);
     if (!zone) { toast('Dort ist keine Haut auf der Karte'); return; }
-    const base = { id: uid(), u: round4(u), v: round4(v), zone, firstDate: date, firstSlot: slot, fadedDate: null, marks: {}, createdAt: Date.now() };
+    const base = { id: uid(), u: round4(u), v: round4(v), zone, firstDate: date, firstSlot: slot, frame: opts.frame || null, fadedDate: null, marks: {}, createdAt: Date.now() };
     const rec = it.kind === 'mal'
       ? { ...base, kind: 'mal', type: 'Pickelmal', markColor: it.markColor, markType: it.markColor, healedDate: date }
       : { ...base, kind: 'pickel', type: null, healedDate: null, markType: null };
@@ -248,6 +248,7 @@ export async function openMapEditor(opts) {
     const zone = u >= 0 && u <= 1 && v >= 0 && v <= 1 ? opts.zoneAt(u, v) : null;
     if (!zone) { toast('Dort ist keine Haut – Markierung bleibt, wo sie war'); return; }
     p.u = round4(u); p.v = round4(v); p.zone = zone;
+    if (opts.frame) p.frame = opts.frame;
     if (p.healedDate) { p.marks = {}; } // Mal an neuer Stelle neu messen
     await db.put('pimples', p);
   }

@@ -10,6 +10,7 @@ import { UV, TRI } from './facemesh-data.js';
 import { loadPhotoCanvas, facingPerTriangle, measureSpot, blobToImageData } from './facemap.js';
 import { DETECT_MODEL, detectCanvas, loadDetector } from './detect.js';
 import { ensureMap, zoneAt, pimplesAt, markKind, loadPimples } from './analysis.js';
+import { toRefFrame } from './align.js';
 import { loadSettings } from './settings.js';
 
 const NT = TRI.length / 3;
@@ -135,8 +136,9 @@ export function ensureSuggestions(sid, { force = false, onStatus = null } = {}) 
         if (d.cls === 'pickelmal' && !wantMarks) continue;
         if (d.score < DETECT_MODEL.threshold[d.cls]) continue;
         const cx = (d.box[0] + d.box[2]) / 2, cy = (d.box[1] + d.box[3]) / 2;
-        const m = photoToMap(lm, W, H, facing, cx, cy);
-        if (!m) continue;
+        const m0 = photoToMap(lm, W, H, facing, cx, cy);
+        if (!m0) continue;
+        const m = { ...m0, ...toRefFrame(map.align, m0.u, m0.v) }; // Stelle auf der ausgerichteten Karte
         const zone = zoneAt(m.u, m.v);
         if (!zone) continue;
         const r = Math.max(0.006, Math.min(0.03, 0.5 * Math.max(d.box[2] - d.box[0], d.box[3] - d.box[1]) * m.scale));
@@ -195,7 +197,7 @@ export function ensureSuggestions(sid, { force = false, onStatus = null } = {}) 
       }
       writes.push({
         id: uid(), sessionId: sid, date, slot, model: DETECT_MODEL.name, cls: m.cls, score: Math.round(m.score * 1000) / 1000,
-        u: round4(m.u), v: round4(m.v), r: round4(m.r), zone: m.zone, color, views: m.views,
+        u: round4(m.u), v: round4(m.v), r: round4(m.r), zone: m.zone, color, views: m.views, frame: map.frame || null,
         photoId: m.photoId, angle: m.angle, boxN: m.boxN.map(round4), status: 'offen', createdAt: now,
       });
     }
@@ -235,7 +237,7 @@ export async function decide(sug, choice) {
     return null;
   }
   const base = {
-    id: uid(), u: sug.u, v: sug.v, zone: sug.zone, firstDate: sug.date, firstSlot: sug.slot,
+    id: uid(), u: sug.u, v: sug.v, zone: sug.zone, firstDate: sug.date, firstSlot: sug.slot, frame: sug.frame || null,
     fadedDate: null, marks: {}, createdAt: now, source: 'erkennung', suggestionId: sug.id,
   };
   const rec = choice === 'pickel'
