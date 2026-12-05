@@ -555,3 +555,10 @@ textarea.input { min-height: 140px; resize: vertical; line-height: 1.4; }
 .diaglog > div { padding: 3px 0; border-bottom: 1px solid var(--line); word-break: break-word; }
 .diaglog > div:last-child { border-bottom: 0; }
 .diaglog .t { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+
+/* ---------- 3.6: Neuerungen, iPhone-Texterkennung ---------- */
+.changes { margin: 4px 0 12px; padding-left: 20px; }
+.changes li { margin: 6px 0; line-height: 1.4; }
+.livetext-help { background: var(--seg-bg); border-radius: 12px; padding: 10px 12px; margin: 4px 0 10px; font-size: 15px; }
+.livetext-help ol { margin: 0; padding-left: 20px; }
+.livetext-help li { margin: 3px 0; }

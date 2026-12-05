@@ -19,6 +19,7 @@ import { kvGet, kvSet } from './db.js';
 import { processPhoto } from './photoproc.js';
 import * as diag from './diag.js';
 import { APP_VERSION } from './version.js';
+import { onTrim } from './util.js';
 
 const MODEL_LOCAL = new URL('../models/face_landmarker.task', import.meta.url).href;
 const MODEL_REMOTE = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
@@ -146,6 +147,8 @@ export function resetLandmarker() {
   landmarkerPromise = null;
   old?.then((lm) => { try { lm.close(); } catch {} }).catch(() => {});
 }
+// 3.6: Gesichtserkennung der Aufnahme im Hintergrund freigeben, wenn keine Aufnahme offen ist
+onTrim(() => { if (!document.querySelector('.cam')) resetLandmarker(); });
 export function loadLandmarker(onStatus) {
   if (!landmarkerPromise) {
     landmarkerPromise = createLandmarker('VIDEO', onStatus).catch((e) => {
@@ -159,6 +162,11 @@ export function loadLandmarker(onStatus) {
 
 // Zweite Instanz für einzelne Fotos (Gesichtskarte)
 let imageLandmarkerPromise = null;
+export function releaseImageLandmarker() {
+  const old = imageLandmarkerPromise;
+  imageLandmarkerPromise = null;
+  old?.then((lm) => { try { lm.close(); } catch {} }).catch(() => {});
+}
 export function loadImageLandmarker(onStatus) {
   if (!imageLandmarkerPromise) {
     imageLandmarkerPromise = createLandmarker('IMAGE', onStatus).catch((e) => {

@@ -184,3 +184,36 @@ export function median(arr) {
   const m = Math.floor(a.length / 2);
   return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
 }
+
+// ---------- Speicher freigeben, wenn die App in den Hintergrund geht (3.6) ----------
+// iOS beendet Web-Apps im Hintergrund eher, je mehr Speicher sie belegen. Module melden hier,
+// was sie gefahrlos wegwerfen können (Bildpuffer, Modelle) – nur wenn gerade nichts läuft.
+const trimHooks = [];
+export function onTrim(fn) { trimHooks.push(fn); }
+export function trimMemory() {
+  for (const f of trimHooks) { try { f(); } catch (e) { console.warn('trim', e); } }
+}
+
+// ---------- Text kopieren (3.6) ----------
+// Zuerst in die Zwischenablage; klappt das nicht, Text zum Markieren und Teilen anzeigen.
+export async function copyText(text, { done = 'Kopiert', title = 'Text' } = {}) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(done);
+    return true;
+  } catch {}
+  const el = openSheet(`
+    <div class="sheet-head"><span style="width:70px"></span><h2>${esc(title)}</h2><button class="linkbtn" data-ct="close">Fertig</button></div>
+    <p class="small muted">Kopieren ging nicht automatisch. Text antippen → „Alles auswählen“ → „Kopieren“, oder teilen.</p>
+    <textarea class="input" readonly style="min-height:240px;font-size:13px">${esc(text)}</textarea>
+    ${navigator.share ? '<button class="btn primary block" data-ct="share" style="margin-top:10px">Teilen …</button>' : ''}`, { full: true });
+  const ta = el.querySelector('textarea');
+  ta.addEventListener('focus', () => ta.select());
+  el.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-ct]');
+    if (!b) return;
+    if (b.dataset.ct === 'close') closeSheet();
+    if (b.dataset.ct === 'share') { try { await navigator.share({ text }); } catch {} }
+  });
+  return false;
+}

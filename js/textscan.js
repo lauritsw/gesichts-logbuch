@@ -125,14 +125,14 @@ export function openProductSearch(opts = {}) {
   const ps = import('./prodsearch.js');
   ps.then((m) => m.loadIndex()).then((ix) => {
     local = ix;
-    el.querySelector('.ps-src').textContent = `Produkte mit Inhaltsstoffliste aus Open Beauty Facts (${ix.n.toLocaleString('de-DE')}, Stand ${ix.at.split('-').reverse().join('.')}) · Daten: Open Database License · Fotos: CC BY-SA 3.0`;
+    el.querySelector('.ps-src').textContent = `${ix.nShared ? `${ix.nShared} aus der gemeinsamen Liste · ` : ''}Produkte mit Inhaltsstoffliste aus Open Beauty Facts (${ix.n.toLocaleString('de-DE')}, Stand ${ix.at.split('-').reverse().join('.')}) · Daten: Open Database License · Fotos: CC BY-SA 3.0`;
     if (q.value.trim().length >= 2) search();
   }).catch((e) => { console.warn('Produktliste', e); });
 
   function itemHtml(r, i) {
     return `<button class="ps-item" data-pick="${i}">
         <div class="ps-img">${r.image ? `<img src="${esc(r.image)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}</div>
-        <div class="ps-txt"><strong>${esc(r.name || 'ohne Namen')}</strong><div class="ps-brand">${esc(r.brand || '')}</div></div>
+        <div class="ps-txt"><strong>${esc(r.name || 'ohne Namen')}</strong><div class="ps-brand">${esc(r.brand || '')}${r.shared ? ' · <span class="badge wirkstoff">Gemeinsame Liste</span>' : ''}</div></div>
       </button>`;
   }
 
@@ -184,6 +184,14 @@ export function openProductSearch(opts = {}) {
     const pick = e.target.closest('[data-pick]');
     if (pick) {
       let r = items[Number(pick.dataset.pick)];
+      if (r.shared) {
+        const { toDraft } = await import('./shared.js');
+        closeSheet();
+        const d = toDraft(r.shared);
+        if (opts.barcode && !d.barcode) d.barcode = opts.barcode;
+        opts.onPick?.(d, { text: 'Aus der gemeinsamen Produktliste übernommen. Kurz mit der Verpackung vergleichen.' });
+        return;
+      }
       if (r.ing !== undefined) {
         // aus der Liste: Inhaltsstoffe und Produktart bei Open Beauty Facts nachladen
         pick.disabled = true;

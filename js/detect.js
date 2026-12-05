@@ -71,6 +71,14 @@ async function modelBytes(onStatus) {
 }
 
 let ready = null;
+// 3.6: Hintergrund-Rechner beenden (gibt das Modell frei); beim nächsten Mal wird er neu gestartet
+export function releaseDetector() {
+  if (!worker || waiting.size) return false;
+  worker.terminate();
+  worker = null;
+  ready = null;
+  return true;
+}
 export function loadDetector(onStatus) {
   if (!ready) {
     ready = (async () => {

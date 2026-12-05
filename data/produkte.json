@@ -1,0 +1,42 @@
+{
+  "hinweis": "Gemeinsame Produktliste der App Skincare. Neue Einträge: in der App „Für gemeinsame Liste kopieren“ und an Claude schicken.",
+  "stand": "2026-12-05",
+  "produkte": [
+    {
+      "name": "Zero Feel SPF 50",
+      "marke": "Geek & Gorgeous",
+      "barcode": "5999566331336",
+      "art": "Sonnenschutz",
+      "groesse": "75 ml",
+      "inhaltsstoffe": "Aqua (Water), Dibutyl Adipate, Diethylamino Hydroxybenzoyl Hexyl Benzoate, C12-15 Alkyl Benzoate, Ethylhexyl Triazone, Bis-Ethylhexyloxyphenol Methoxyphenyl Triazine, Silica, Glyceryl Stearate Citrate, Phenylbenzimidazole Sulfonic Acid, Butylene Glycol Dicaprylate/Dicaprate, Tapioca Starch, Glycerin, Poly C10-30 Alkyl Acrylate, Dimethicone, Copernicia Cerifera (Carnauba) Wax, Behenyl Alcohol, Cetearyl Alcohol, Xanthan Gum, Carbomer, Sodium Hydroxide, Tocopheryl Acetate, Disodium EDTA, Hydroxyacetophenone, Ethylhexylglycerin, Phenoxyethanol",
+      "quelle": "Händlerangaben (ohfeliz, Rossmann)"
+    },
+    {
+      "name": "Theramid Ceramide Treatment",
+      "marke": "Niche Beauty Lab",
+      "barcode": "8436585434527",
+      "art": "Serum",
+      "groesse": "30 ml",
+      "inhaltsstoffe": "Aqua/Water, Propanediol, Dicaprylyl Carbonate, Glycerin, Undecane, Ceramide NG, Tridecane, Glycine Soja Seed Extract, Ceramide NP, Ceramide AP, Ceramide AS, Ceramide NS, Ceramide EOP, Gossypium Herbaceum Callus Culture, Ectoin, Asiaticoside, Madecassic Acid, Asiatic Acid, Pullulan, Dipropylene Glycol, Cholesterol, Hydrogenated Lecithin, Lecithin, Xanthan Gum, Sclerotium Gum, Potassium Cetyl Phosphate, Dimethicone/Vinyl Dimethicone Crosspolymer, Dimethicone, Sucrose Distearate, Glyceryl Stearate, Silica, Tocopherol, Citric Acid, Phosphoric Acid, Ethylhexylglycerin, Phenoxyethanol",
+      "konzentrationen": {
+        "Ceramide": "3",
+        "Ectoin": "1"
+      },
+      "quelle": "Hersteller- und Händlerangaben"
+    },
+    {
+      "name": "Adapazit",
+      "marke": "Acnemy",
+      "barcode": "8436585436651",
+      "art": "Creme",
+      "groesse": "40 ml",
+      "inhaltsstoffe": "Aqua (Water), Sodium Ascorbyl Phosphate, Propanediol, Coco-Caprylate/Caprate, Glycereth-26, Polyacrylate Crosspolymer-6, Hexyldecanol, Betaine, Glycerin, Oleyl Adapalenate, Madecassoside, Xylitol, Bisabolol, Lactobacillus Ferment, Brassica Campestris (Rapeseed) Sterols, Zingiber Officinale (Ginger) Root Extract, Tocopherol, Butylene Glycol, Pentylene Glycol, Caprylic/Capric Triglyceride, Dicaprylyl Carbonate, Silica, Dextrin Palmitate, Diisostearyl Malate, 4-T Butylcyclohexanol, Cetylhydroxyproline Palmitamide, Stearic Acid, Hydroxyphenyl Propamidobenzoic Acid, Sodium Phytate, Ethylhexylglycerin, Phenoxyethanol",
+      "konzentrationen": {
+        "Oleyl Adapalenate": "0.3",
+        "Sodium Ascorbyl Phosphate": "5",
+        "Madecassoside": "0.5"
+      },
+      "quelle": "Inhaltsstoffe: international-cosmetic.com; Barcode aus der Rossmann-Produktseite"
+    }
+  ]
+}

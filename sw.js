@@ -2,7 +2,7 @@
 // Bei jedem Update VERSION erhöhen (gleich wie in js/version.js).
 // Fotos und Einträge liegen in IndexedDB und werden hier nie angefasst.
 
-const VERSION = '3.5.0';
+const VERSION = '3.6.0';
 const CACHE = `gl-app-${VERSION}`;
 const ORT_CACHE = 'gl-ort-1.31.1';
 const OCR_CACHE = 'gl-ocr-7.0.0';
@@ -39,6 +39,7 @@ const ASSETS = [
   './js/ocr.js',
   './js/textscan.js',
   './js/prodsearch.js',
+  './js/shared.js',
   './vendor/mediapipe/vision_bundle.js',
   './vendor/mediapipe/wasm/vision_wasm_internal.js',
   './vendor/mediapipe/wasm/vision_wasm_internal.wasm',
@@ -52,7 +53,8 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE).then((cache) => cache.addAll(ASSETS.map((u) => new Request(u, { cache: 'reload' }))))
   );
-  // Kein skipWaiting hier: Die App zeigt „Update bereit“ und startet erst auf Tipp neu.
+  // Kein skipWaiting hier: Die App übernimmt das Update selbst, sobald nichts offen ist (3.6),
+  // und lädt dann neu – so laufen nie alte Seite und neue Dateien gemischt.
 });
 
 self.addEventListener('message', (event) => {
@@ -82,8 +84,9 @@ self.addEventListener('fetch', (event) => {
 
   if (req.method !== 'GET' || url.origin !== self.location.origin) return;
 
-  // Produktliste (3.2): wird wöchentlich neu gebaut → zuerst aus dem Netz, ohne Netz die gespeicherte
-  if (url.pathname.endsWith('/data/obf-index.json')) {
+  // Produktliste (3.2): wird wöchentlich neu gebaut → zuerst aus dem Netz, ohne Netz die gespeicherte.
+  // Gemeinsame Liste (3.6) genauso: neue Einträge sind sofort da, ohne App-Update.
+  if (url.pathname.endsWith('/data/obf-index.json') || url.pathname.endsWith('/data/produkte.json')) {
     event.respondWith((async () => {
       const cache = await caches.open(DATA_CACHE);
       try {

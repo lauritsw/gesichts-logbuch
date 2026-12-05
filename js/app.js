@@ -8,14 +8,15 @@ import * as db from './db.js';
 import {
   esc, uid, todayStr, slotNow, addDays, mondayOf, fmtWeek, daysBetween, fmtDay, fmtDayShort, fmtDateTime, fmtTime, fmtBytes,
   toast, openSheet, closeSheet, confirmDialog, makeThumb, blobUrl, swapUrlGeneration, isStandalone, median,
+  copyText, trimMemory,
 } from './util.js';
-import { parseIngredients, TAG_LABELS } from './inci.js';
+import { parseIngredients, TAG_LABELS, INCI_VERSION } from './inci.js';
 import {
   ANGLE_ORDER, ANGLE_LABELS, INPUT_LABELS, DISTANCE_OPTIONS, CAMERA_OPTIONS,
   loadSettings, saveSettings, enabledAngles,
 } from './settings.js';
 import { buildBackup, shareOrDownload, restoreBackup } from './backup.js';
-import { APP_VERSION } from './version.js';
+import { APP_VERSION, CHANGES } from './version.js';
 import { classifyFeeling, firstUse, SOURCES } from './knowledge.js';
 import { MAP_VERSION, ZONE_LABELS, GRID } from './facemap.js';
 import { MARK_ITEMS, TYPE_SOURCES, itemFor, itemIcon, markerClass } from './types.js';
@@ -30,6 +31,8 @@ const state = {
   swReg: null,
   updateWaiting: null,
   applyingUpdate: false,
+  updateTimer: null,
+  lastInput: 0,
   pendingBackup: null,
   histLimit: 30,
   persisted: null,
@@ -125,12 +128,14 @@ async function boot() {
   }
   state.settings = await loadSettings();
   state.slot = autoSlotNow();
-  if (!(await db.kvGet('firstUse'))) await db.kvSet('firstUse', Date.now());
+  restoreUi();
+  const hadData = !!(await db.kvGet('firstUse'));
+  if (!hadData) await db.kvSet('firstUse', Date.now());
   registerSW();
   requestPersistence();
   bindEvents();
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) return;
+    if (document.hidden) { onHidden(); return; }
     let changed = false;
     if (state.autoDate && state.date !== todayStr()) { state.date = todayStr(); changed = true; }
     if (state.autoSlot && state.slot !== autoSlotNow()) { state.slot = autoSlotNow(); changed = true; }
@@ -138,8 +143,99 @@ async function boot() {
     state.swReg?.update().catch(() => {});
     setTimeout(() => kickBackgroundMaps().catch(() => {}), 3000);
   });
+  await reparseProducts().catch((e) => console.warn('Produkte neu einordnen', e));
   render();
   setTimeout(() => kickBackgroundMaps().catch(() => {}), 3000);
+  afterStart(hadData).catch((e) => console.warn(e));
+}
+
+// ---------------------------------------------------------------------------
+// 3.6: Zustand über einen Neustart retten (iOS beendet Web-Apps im Hintergrund)
+// ---------------------------------------------------------------------------
+const UI_KEY = 'gl-ui';
+const DRAFT_KEY = 'gl-produkt-entwurf';
+function lsGet(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch { return null; } }
+function lsSet(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+function saveUi() {
+  lsSet(UI_KEY, { tab: state.tab, date: state.date, slot: state.slot, autoDate: state.autoDate, autoSlot: state.autoSlot, at: Date.now() });
+}
+function restoreUi() {
+  const u = lsGet(UI_KEY);
+  if (!u || !(Date.now() - u.at < 30 * 60000)) return; // nur wenn die App gerade erst weg war
+  if (VIEWS[u.tab]) state.tab = u.tab;
+  if (u.autoDate === false && u.date) { state.date = u.date; state.autoDate = false; }
+  if (u.autoSlot === false && u.slot) { state.slot = u.slot; state.autoSlot = false; }
+}
+let draftHook = null; // offener Produkt-Editor: Entwurf sofort sichern
+function onHidden() {
+  saveUi();
+  try { draftHook?.(); } catch {}
+  maybeApplyUpdate();
+  if (!state.applyingUpdate) trimMemory();
+}
+function restoreProductDraft() {
+  const d = lsGet(DRAFT_KEY);
+  if (!d) return;
+  if (!(Date.now() - d.at < 3 * 86400000) || !d.prod) { lsSet(DRAFT_KEY, null); return; }
+  if (state.tab !== 'produkte') { state.tab = 'produkte'; render({ keepScroll: false }); }
+  openProductEditor({ ...d.prod, ...d.fields }, { notice: { text: 'Entwurf wiederhergestellt – die App wurde zwischendurch neu geladen.' } });
+}
+
+// Nach einem Update einmal zeigen, was neu ist (nicht bei der Erstinstallation)
+function cmpVer(a, b) {
+  const pa = String(a).split('.').map(Number), pb = String(b).split('.').map(Number);
+  for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+  return 0;
+}
+function changesSince(from) {
+  return CHANGES.filter((c) => cmpVer(c.v, from) > 0 && cmpVer(c.v, APP_VERSION) <= 0);
+}
+function openChanges(list, { title = 'Update geladen', onClose = null } = {}) {
+  openSheet(`
+    <div class="sheet-head"><span style="width:70px"></span><h2>${esc(title)}</h2><button class="linkbtn" data-action="sheet-close">OK</button></div>
+    <p class="hint">Skincare ist jetzt auf Version ${APP_VERSION}. Fotos und Einträge sind unverändert.</p>
+    ${list.map((c) => `<h3>Neu in ${esc(c.v)}</h3><ul class="changes">${c.items.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>`).join('')}
+    <button class="btn primary block" data-action="sheet-close" style="margin-top:14px">Alles klar</button>`, { onClose });
+}
+async function afterStart(hadData) {
+  const seen = await db.kvGet('seenVersion');
+  if (seen !== APP_VERSION) await db.kvSet('seenVersion', APP_VERSION);
+  const list = seen === APP_VERSION || (!seen && !hadData) ? [] : changesSince(seen || '3.5.0');
+  if (list.length) openChanges(list, { onClose: () => setTimeout(restoreProductDraft, 250) });
+  else restoreProductDraft();
+}
+
+// Gespeicherte Produkte neu einordnen, wenn die Wirkstoff-Erkennung erweitert wurde
+async function reparseProducts() {
+  if ((await db.kvGet('inciVersion')) === INCI_VERSION) return;
+  for (const p of await db.getAll('products')) {
+    if (!p.ingredientsText) continue;
+    const list = parseIngredients(p.ingredientsText);
+    await db.put('products', { ...p, ingredients: list.map(({ raw, name, key, tags, group }) => ({ raw, name, key, tags, group })) });
+  }
+  await db.kvSet('inciVersion', INCI_VERSION);
+}
+
+// ---------------------------------------------------------------------------
+// 3.6: Updates selbst übernehmen – sobald nichts offen ist (kein Fenster, keine Kamera,
+// keine Eingabe) oder die App in den Hintergrund geht. Danach zeigt sie die Neuerungen.
+// ---------------------------------------------------------------------------
+function busyUi() {
+  return !!document.querySelector('.sheet-wrap, .cam, .viewer, .mapview, .mapedit')
+    || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '');
+}
+function maybeApplyUpdate() {
+  if (!state.updateWaiting || state.applyingUpdate) return;
+  if (busyUi()) return;
+  if (!document.hidden && Date.now() - state.lastInput < 2500) return;
+  applyUpdate();
+}
+function applyUpdate() {
+  saveUi();
+  state.applyingUpdate = true;
+  clearInterval(state.updateTimer);
+  state.updateWaiting?.postMessage('SKIP_WAITING');
+  setTimeout(() => location.reload(), 3000);
 }
 
 function registerSW() {
@@ -149,6 +245,9 @@ function registerSW() {
     const offer = (w) => {
       if (w && navigator.serviceWorker.controller) {
         state.updateWaiting = w;
+        maybeApplyUpdate();
+        if (state.applyingUpdate) return;
+        if (!state.updateTimer) state.updateTimer = setInterval(maybeApplyUpdate, 3000);
         if (state.tab === 'heute' || state.tab === 'einstellungen') render();
       }
     };
@@ -174,6 +273,8 @@ async function requestPersistence() {
 }
 
 function bindEvents() {
+  const touched = () => { state.lastInput = Date.now(); };
+  for (const ev of ['pointerdown', 'keydown', 'scroll', 'touchmove']) window.addEventListener(ev, touched, { passive: true, capture: true });
   document.addEventListener('click', async (e) => {
     const el = e.target.closest('[data-action]');
     if (!el) return;
@@ -211,6 +312,7 @@ async function render({ keepScroll = true } = {}) {
     html = `<div class="banner warm"><strong>Fehler beim Anzeigen</strong>${esc(e.message || e)}</div>`;
   }
   if (seq !== renderSeq) return;
+  saveUi();
   const y = window.scrollY;
   const prevWeeks = weeksPosition();
   view.innerHTML = html;
@@ -233,7 +335,7 @@ actions['sheet-close'] = () => closeSheet();
 async function bannersHtml({ backup = true } = {}) {
   let h = '';
   if (state.updateWaiting) {
-    h += `<div class="banner"><strong>Update bereit</strong>Neue Version geladen. Fotos und Einträge bleiben erhalten.
+    h += `<div class="banner"><strong>Update bereit</strong>Neue Version geladen – wird automatisch übernommen, sobald nichts mehr offen ist. Fotos und Einträge bleiben erhalten.
       <button class="btn primary block" data-action="apply-update">Jetzt neu starten</button></div>`;
   }
   if (!isStandalone() && !(await db.kvGet('dismissInstall'))) {
@@ -262,11 +364,8 @@ async function bannersHtml({ backup = true } = {}) {
 }
 
 actions['dismiss-install'] = async () => { await db.kvSet('dismissInstall', true); render(); };
-actions['apply-update'] = () => {
-  state.applyingUpdate = true;
-  state.updateWaiting?.postMessage('SKIP_WAITING');
-  setTimeout(() => location.reload(), 3000);
-};
+actions['apply-update'] = () => applyUpdate();
+actions['show-changes'] = () => openChanges(CHANGES.slice(0, 3), { title: 'Neuerungen' });
 actions['backup-goto'] = async () => {
   state.tab = 'einstellungen';
   await render({ keepScroll: false });
@@ -1423,6 +1522,7 @@ function ingredientPreview(text, conc) {
   return { html, list };
 }
 
+let draftTimer = null;
 function openProductEditor(prod, { notice = null } = {}) {
   const isNew = !prod.id;
   const p = {
@@ -1443,10 +1543,19 @@ function openProductEditor(prod, { notice = null } = {}) {
     </div>
     <div class="field"><span>Inhaltsstoffe</span>
       <div class="ocr-row">
-        <label class="btn small primary photo-btn">Liste fotografieren<input type="file" accept="image/*" capture="environment" data-photo="ing"></label>
-        <label class="btn small photo-btn">Aus Fotos wählen<input type="file" accept="image/*" data-photo="ing"></label>
+        <button class="btn small primary" data-pe="livetext">Mit iPhone scannen</button>
+        <label class="btn small photo-btn">Foto<input type="file" accept="image/*" capture="environment" data-photo="ing"></label>
+        <label class="btn small photo-btn">Aus Fotos<input type="file" accept="image/*" data-photo="ing"></label>
       </div>
-      <p class="small muted" style="margin:0 0 8px">Die App findet die Liste auf dem Foto und setzt sie ein. Am besten nah ran, gerade und gut beleuchtet.</p>
+      <div class="livetext-help" hidden>
+        <ol>
+          <li>Ins Feld unten tippen, dann <b>noch einmal</b> hineintippen.</li>
+          <li>Im Menü <b>„Text scannen“</b> wählen (Symbol: Rahmen mit Zeilen – evtl. erst auf „›“ tippen).</li>
+          <li>Kamera auf die Liste halten, bis der Text markiert ist → <b>„Einfügen“</b>. Lange Listen in zwei Teilen.</li>
+        </ol>
+        <p class="small muted" style="margin:6px 0 0">Oder: Foto mit der Kamera-App machen, in „Fotos“ lange auf den Text drücken → „Alles auswählen“ → „Kopieren“ und hier einfügen. Dein Entwurf wird dabei gesichert.</p>
+      </div>
+      <p class="small muted ocr-note" style="margin:0 0 8px">„Foto“ nutzt die Texterkennung der App – „Mit iPhone scannen“ ist meist genauer.</p>
       <textarea class="input" name="ingredientsText" placeholder="z. B. Aqua, Glycerin, Niacinamide, …" autocomplete="off" autocorrect="off" spellcheck="false">${esc(p.ingredientsText)}</textarea>
     </div>
     <div class="ing-preview"></div>
@@ -1454,8 +1563,10 @@ function openProductEditor(prod, { notice = null } = {}) {
     <div class="switch-row"><div><span style="font-weight:600">Favorit</span><span class="sub">steht in der Pflege-Auswahl ganz oben</span></div>
       <label class="switch"><input type="checkbox" name="favorite" ${p.favorite ? 'checked' : ''}><span class="track"></span></label></div>
     ${p.source ? `<p class="small muted">Quelle: ${esc(p.source)}</p>` : ''}
+    <button class="btn block" data-pe="share" style="margin-top:14px">Für gemeinsame Liste kopieren</button>
+    <p class="small muted" style="margin:6px 0 0">Kopiert Name, Marke, Barcode, Produktart und Inhaltsstoffe als Text – zum Schicken an Claude, damit das Produkt in die gemeinsame Liste kommt.</p>
     ${!isNew ? `<button class="btn ghost block" data-pe="delete" style="color:var(--warm);margin-top:18px">Produkt löschen</button>` : ''}
-  `, { full: true });
+  `, { full: true, onClose: () => { draftHook = null; clearTimeout(draftTimer); lsSet(DRAFT_KEY, null); } });
 
   const q = (s) => el.querySelector(s);
   const ta = q('textarea[name=ingredientsText]');
@@ -1463,6 +1574,51 @@ function openProductEditor(prod, { notice = null } = {}) {
   const updatePreview = () => { preview.innerHTML = ingredientPreview(ta.value, p.concentrations).html; };
   updatePreview();
   ta.addEventListener('input', updatePreview);
+
+  // 3.6: Entwurf sichern, damit nichts verloren geht, wenn iOS die App im Hintergrund neu lädt
+  const fields = () => ({
+    name: q('input[name=name]').value, brand: q('input[name=brand]').value, barcode: q('input[name=barcode]').value,
+    type: p.type || '', ingredientsText: ta.value, concentrations: { ...p.concentrations }, favorite: q('input[name=favorite]').checked,
+  });
+  const initial = JSON.stringify(fields());
+  const saveDraft = () => {
+    clearTimeout(draftTimer);
+    const f = fields();
+    const changed = JSON.stringify(f) !== initial;
+    const prefilled = isNew && (f.name.trim() || f.ingredientsText.trim() || f.barcode.trim());
+    if (!changed && !prefilled) return;
+    const { ingredients, ...base } = prod; // Liste wird beim Sichern neu gebildet
+    lsSet(DRAFT_KEY, { at: Date.now(), prod: base, fields: f });
+  };
+  draftHook = saveDraft;
+  const draftSoon = () => { clearTimeout(draftTimer); draftTimer = setTimeout(saveDraft, 400); };
+  el.addEventListener('input', draftSoon);
+  el.addEventListener('change', draftSoon);
+
+  // 3.6: Steht das Produkt in der gemeinsamen Liste mit anderer Inhaltsstoffliste? → anbieten
+  import('./shared.js').then(async (m) => {
+    const x = await m.sharedMatch({ name: q('input[name=name]').value.trim(), brand: q('input[name=brand]').value.trim(), barcode: q('input[name=barcode]').value.trim() });
+    if (!x || !x.inhaltsstoffe || x.inhaltsstoffe.trim() === ta.value.trim() || !el.isConnected) return;
+    const n = parseIngredients(x.inhaltsstoffe).length;
+    const box = document.createElement('div');
+    box.className = 'banner';
+    box.innerHTML = `<strong>In der gemeinsamen Liste</strong>Für „${esc(x.name)}“ gibt es dort eine geprüfte Inhaltsstoffliste (${n} Stoffe)${ta.value.trim() ? ', die von deiner abweicht' : ''}.
+      <button class="btn primary block" data-pe="use-shared">Liste übernehmen</button>`;
+    q('.sheet-head').after(box);
+    box.querySelector('[data-pe="use-shared"]').addEventListener('click', (e) => {
+      e.stopPropagation();
+      const d = m.toDraft(x);
+      ta.value = d.ingredientsText;
+      for (const [k, v] of Object.entries(d.concentrations)) if (!p.concentrations[k]) p.concentrations[k] = v;
+      if (!p.type && d.type) { p.type = d.type; el.querySelectorAll('[data-type]').forEach((b) => b.classList.toggle('on', b.dataset.type === p.type)); }
+      if (!q('input[name=barcode]').value.trim() && d.barcode) q('input[name=barcode]').value = d.barcode;
+      if (!q('input[name=brand]').value.trim() && d.brand) q('input[name=brand]').value = d.brand;
+      updatePreview();
+      saveDraft();
+      box.remove();
+      toast('Liste übernommen – zum Speichern „Sichern“ tippen');
+    });
+  }).catch((e) => console.warn(e));
   el.addEventListener('change', async (e) => {
     const inp = e.target.closest('input[data-photo="ing"]');
     if (!inp?.files?.[0]) return;
@@ -1475,6 +1631,7 @@ function openProductEditor(prod, { notice = null } = {}) {
       && !(await confirmDialog('Die vorhandene Liste durch die erkannte ersetzen?', { ok: 'Ersetzen' }))) return;
     ta.value = text;
     updatePreview();
+    saveDraft();
     toast('Liste übernommen – kurz mit der Verpackung vergleichen');
   });
   el.addEventListener('input', (e) => {
@@ -1486,11 +1643,28 @@ function openProductEditor(prod, { notice = null } = {}) {
     if (t) {
       p.type = p.type === t.dataset.type ? '' : t.dataset.type;
       el.querySelectorAll('[data-type]').forEach((b) => b.classList.toggle('on', b.dataset.type === p.type));
+      draftSoon();
       return;
     }
     const b = e.target.closest('[data-pe]');
     if (!b) return;
     const act = b.dataset.pe;
+    if (act === 'livetext') {
+      const help = q('.livetext-help');
+      help.hidden = false;
+      q('.ocr-note').hidden = true;
+      ta.focus();
+      ta.setSelectionRange(ta.value.length, ta.value.length);
+      return;
+    }
+    if (act === 'share') {
+      const { sharedText } = await import('./shared.js');
+      const f = fields();
+      if (!f.name.trim()) { toast('Bitte zuerst einen Namen eintragen'); return; }
+      await copyText(sharedText([{ ...f, name: f.name.trim(), brand: f.brand.trim(), barcode: f.barcode.replace(/\s/g, ''), source: p.source }], APP_VERSION),
+        { done: 'Kopiert – jetzt in den Chat einfügen', title: 'Für gemeinsame Liste' });
+      return;
+    }
     if (act === 'cancel') closeSheet();
     if (act === 'save') await saveProduct();
     if (act === 'delete') await deleteProduct();
@@ -1600,6 +1774,15 @@ async function openScanner() {
       openProductEditor({ ...existing, archived: false });
       return;
     }
+    try {
+      const { sharedByBarcode, toDraft } = await import('./shared.js');
+      const sh = await sharedByBarcode(code);
+      if (sh) {
+        close();
+        openProductEditor(toDraft(sh), { notice: { text: 'Aus der gemeinsamen Produktliste übernommen. Kurz mit der Verpackung vergleichen.' } });
+        return;
+      }
+    } catch (e) { console.warn(e); }
     let data = { barcode: code };
     let notice;
     try {
@@ -1694,6 +1877,20 @@ VIEWS.einstellungen = async () => {
       `<button data-action="set-reminder" data-v="${d}" class="${s.backupReminderDays === d ? 'on' : ''}">${d}</button>`).join('')}</div></div>
   </section>`;
 
+  // 3.6: gemeinsame Produktliste
+  const sh = await import('./shared.js');
+  const [sharedList, allProducts] = await Promise.all([sh.loadShared(), db.getAll('products')]);
+  const own = allProducts.filter((p) => !p.archived && p.name);
+  const fresh = [];
+  for (const p of own) if (!sh.sameAsShared(p, await sh.sharedMatch(p))) fresh.push(p);
+  h += `<section class="card"><div class="card-head"><div class="card-title">Gemeinsame Produktliste</div><div class="card-sub">${sharedList.length} Produkte</div></div>
+    <p class="small muted" style="margin:0 0 10px">Beim Scannen und in der Namenssuche schaut die App zuerst in dieser Liste. Neue Produkte kommen hinein, wenn du sie kopierst und mir in den Chat schickst – sobald ich sie eingetragen habe, findet die App sie.</p>
+    ${fresh.length
+      ? `<button class="btn block" data-action="shared-copy">${fresh.length === 1 ? '1 eigenes Produkt kopieren' : `${fresh.length} eigene Produkte kopieren`}</button>
+         <p class="small muted" style="margin:6px 0 0">Nur Produkte, die noch nicht genauso in der Liste stehen. Kopiert werden Name, Marke, Barcode, Produktart und Inhaltsstoffe – keine Fotos, kein Logbuch.</p>`
+      : `<p class="hint" style="margin:0">${own.length ? 'Alle deine Produkte stehen schon genauso in der Liste.' : 'Noch keine eigenen Produkte.'}</p>`}
+  </section>`;
+
   h += `<section class="card"><div class="card-head"><div class="card-title">Speicher</div></div>
     <dl class="kv">
       <dt>Belegt</dt><dd>${est ? fmtBytes(est.usage) : '–'}${est?.quota ? ` von ${fmtBytes(est.quota)}` : ''}</dd>
@@ -1711,7 +1908,8 @@ VIEWS.einstellungen = async () => {
       <dt>Gesichtsmodell</dt><dd>${modelInfo?.error ? `Fehler: ${esc(modelInfo.error)}` : modelInfo?.source ? `${esc(modelInfo.source)}${modelInfo.delegate ? `, ${modelInfo.delegate}` : ''}` : 'noch nicht geladen'}</dd>
       <dt>Foto-Aufnahme</dt><dd>${typeof ImageCapture !== 'undefined' ? 'Kamerafoto (ImageCapture)' : 'Videobild (ImageCapture fehlt)'}</dd>
     </dl>
-    <button class="btn block small" style="margin-top:12px" data-action="check-update">Nach Update suchen</button>
+    <p class="small muted" style="margin:10px 0 0">Updates lädt die App von selbst und übernimmt sie, sobald nichts offen ist.</p>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px"><button class="btn small" data-action="check-update">Nach Update suchen</button><button class="btn small" data-action="show-changes">Neuerungen</button></div>
     <button class="btn block small" style="margin-top:8px" data-action="maps-rebuild">Gesichtskarten neu berechnen</button>
   </section>`;
 
@@ -1731,8 +1929,17 @@ actions['diag-copy'] = async () => {
   const dg = await import('./diag.js');
   const list = await dg.entries();
   const text = `Skincare ${APP_VERSION} · ${navigator.userAgent}\n` + list.map((e) => `${new Date(e.t).toLocaleString('de-DE')} [${e.kind}] ${e.msg}`).join('\n');
-  try { await navigator.clipboard.writeText(text); toast('Protokoll kopiert'); }
-  catch { toast('Kopieren ging nicht – bitte Screenshot machen', 4000); }
+  await copyText(text, { done: 'Protokoll kopiert', title: 'Protokoll' });
+};
+actions['shared-copy'] = async () => {
+  const sh = await import('./shared.js');
+  const fresh = [];
+  for (const p of await db.getAll('products')) {
+    if (p.archived || !p.name) continue;
+    if (!sh.sameAsShared(p, await sh.sharedMatch(p))) fresh.push(p);
+  }
+  if (!fresh.length) { toast('Nichts Neues zum Kopieren'); return; }
+  await copyText(sh.sharedText(fresh, APP_VERSION), { done: `${fresh.length} Produkt${fresh.length > 1 ? 'e' : ''} kopiert – jetzt in den Chat einfügen`, title: 'Für gemeinsame Liste' });
 };
 actions['diag-clear'] = async () => {
   const dg = await import('./diag.js');

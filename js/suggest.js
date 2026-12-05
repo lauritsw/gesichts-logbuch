@@ -5,10 +5,10 @@
 // bestätigst – Vorschläge allein ändern keine Auswertung.
 
 import * as db from './db.js';
-import { uid } from './util.js';
+import { uid, onTrim } from './util.js';
 import { UV, TRI } from './facemesh-data.js';
 import { loadPhotoCanvas, facingPerTriangle, measureSpot, blobToImageData } from './facemap.js';
-import { DETECT_MODEL, detectCanvas, loadDetector } from './detect.js';
+import { DETECT_MODEL, detectCanvas, loadDetector, releaseDetector } from './detect.js';
 import { ensureMap, zoneAt, pimplesAt, markKind, loadPimples } from './analysis.js';
 import { toRefFrame } from './align.js';
 import { loadSettings } from './settings.js';
@@ -59,6 +59,8 @@ const near = (a, b, r) => Math.hypot(a.u - b.u, a.v - b.v) < r;
 
 // ---------- Erkennung für eine Fotoserie ----------
 const running = new Map();
+// 3.6: Erkennungsmodell im Hintergrund freigeben, wenn gerade keine Suche läuft
+onTrim(() => { if (!running.size) releaseDetector(); });
 export const suggestState = { status: {}, message: {} }; // je Sitzung: 'laeuft' | 'fertig' | 'fehler'
 
 export async function detectionEnabled() {

@@ -2,6 +2,9 @@
 // vereinheitlichen (INCI-Namen) und bekannte Wirkstoffe sowie häufige
 // Auslöser von Kontaktallergien (Duftstoffe, bestimmte Konservierer) markieren.
 
+// Erhöhen, wenn sich die Erkennung ändert → gespeicherte Produkte werden neu eingeordnet
+export const INCI_VERSION = 2;
+
 export const TAG_LABELS = {
   wirkstoff: 'Wirkstoff',
   duftstoff: 'Duftstoff',
@@ -26,6 +29,7 @@ const CANON = {
   'Salicylic Acid': ['salicylsaure', 'salicylsaeure', 'salizylsaure'],
   'Benzoyl Peroxide': ['benzoylperoxid'],
   'Adapalene': ['adapalen'],
+  'Oleyl Adapalenate': ['adapinoid'],
   'Retinol': [],
   'Retinal': ['retinaldehyde', 'retinaldehyd'],
   'Retinyl Palmitate': ['retinylpalmitat'],
@@ -51,9 +55,56 @@ const CANON = {
   'Bakuchiol': [],
   'Panthenol': ['dexpanthenol', 'provitaminb5'],
   'Allantoin': [],
-  'Centella Asiatica Extract': ['centellaasiaticaleafextract', 'centellaasiatica'],
+  'Centella Asiatica Extract': ['centellaasiaticaleafextract', 'centellaasiatica', 'centellaasiaticaextract', 'centellaasiaticaleafwater', 'cica'],
   'Madecassoside': [],
   'Asiaticoside': [],
+  'Madecassic Acid': [],
+  'Asiatic Acid': [],
+  'Ectoin': ['ectoine'],
+  'Bisabolol': ['alphabisabolol', 'levomenol'],
+  'Tocopherol': ['vitamine', 'tocopherole'],
+  'Tocopheryl Acetate': ['tocopherylacetat', 'vitamineacetat'],
+  'Beta-Glucan': ['betaglucan'],
+  'Ferulic Acid': ['ferulasaure'],
+  'Resveratrol': [],
+  'Adenosine': ['adenosin'],
+  'Caffeine': ['koffein', 'coffein'],
+  'Potassium Azeloyl Diglycinate': ['azeloglycine', 'azeloglicina'],
+  'Capryloyl Salicylic Acid': ['lha'],
+  'Betaine Salicylate': [],
+  'Salix Alba Bark Extract': ['weidenrindenextrakt', 'willowbarkextract'],
+  'Hexylresorcinol': [],
+  'Isobutylamido Thiazolyl Resorcinol': ['thiamidol'],
+  'Acetyl Glucosamine': [],
+  'Glycyrrhiza Glabra Root Extract': ['licoriceextract', 'sussholzwurzelextrakt'],
+  'Licochalcone A': [],
+  'Zinc Gluconate': ['zinkgluconat'],
+  'Avena Sativa Kernel Extract': ['oatkernelextract'],
+  'Colloidal Oatmeal': ['avenasativakernelflour'],
+  // chemische UV-Filter (INCI und Handelsnamen)
+  'Diethylamino Hydroxybenzoyl Hexyl Benzoate': ['uvinulaplus', 'dhhb'],
+  'Ethylhexyl Triazone': ['uvinult150', 'octyltriazone'],
+  'Bis-Ethylhexyloxyphenol Methoxyphenyl Triazine': ['tinosorbs', 'bemotrizinol', 'bisethylhexyloxphenolmethoxyphenyltriazine'],
+  'Methylene Bis-Benzotriazolyl Tetramethylbutylphenol': ['tinosorbm', 'bisoctrizole', 'methylenebisbenzotriazolyltetramethylbutylphenolnano'],
+  'Phenylbenzimidazole Sulfonic Acid': ['ensulizole'],
+  'Disodium Phenyl Dibenzimidazole Tetrasulfonate': ['neoheliopanap', 'bisdisulizoledisodium'],
+  'Butyl Methoxydibenzoylmethane': ['avobenzone'],
+  'Octocrylene': ['octocrilene'],
+  'Homosalate': [],
+  'Ethylhexyl Salicylate': ['octisalate', 'octylsalicylate'],
+  'Ethylhexyl Methoxycinnamate': ['octinoxate', 'octylmethoxycinnamate'],
+  'Isoamyl P-Methoxycinnamate': ['amiloxate'],
+  'Drometrizole Trisiloxane': ['mexoryl xl', 'mexorylxl'],
+  'Terephthalylidene Dicamphor Sulfonic Acid': ['mexorylsx', 'ecamsule'],
+  'Diethylhexyl Butamido Triazone': ['iscotrizinol', 'uvasorbheb'],
+  'Phenylene Bis-Diphenyltriazine': ['triasorb'],
+  'Tris-Biphenyl Triazine': ['tinosorba2b'],
+  'Methoxypropylamino Cyclohexenylidene Ethoxyethylcyanoacetate': ['mexoryl400'],
+  'Benzophenone-3': ['oxybenzone'],
+  'Benzophenone-4': ['sulisobenzone'],
+  '4-Methylbenzylidene Camphor': ['enzacamene'],
+  'Polysilicone-15': [],
+  'Ethylhexyl Dimethyl PABA': ['padimateo'],
   'Sodium Hyaluronate': ['natriumhyaluronat'],
   'Hyaluronic Acid': ['hyaluronsaure', 'hyaluronsaeure'],
   'Urea': ['harnstoff'],
@@ -70,6 +121,7 @@ const ACTIVES = {
   'Salicylic Acid': 'Säure (BHA)',
   'Benzoyl Peroxide': 'Benzoylperoxid',
   'Adapalene': 'Retinoid',
+  'Oleyl Adapalenate': 'Retinoid',
   'Retinol': 'Retinoid',
   'Retinal': 'Retinoid',
   'Retinyl Palmitate': 'Retinoid',
@@ -98,6 +150,29 @@ const ACTIVES = {
   'Centella Asiatica Extract': 'Centella',
   'Madecassoside': 'Centella',
   'Asiaticoside': 'Centella',
+  'Madecassic Acid': 'Centella',
+  'Asiatic Acid': 'Centella',
+  'Ectoin': 'Ectoin',
+  'Bisabolol': 'Bisabolol',
+  'Tocopherol': 'Vitamin E',
+  'Tocopheryl Acetate': 'Vitamin E',
+  'Beta-Glucan': 'Beta-Glucan',
+  'Ferulic Acid': 'Antioxidans',
+  'Resveratrol': 'Antioxidans',
+  'Adenosine': 'Adenosin',
+  'Caffeine': 'Koffein',
+  'Potassium Azeloyl Diglycinate': 'Azelainsäure-Abkömmling',
+  'Capryloyl Salicylic Acid': 'Säure (BHA)',
+  'Betaine Salicylate': 'Säure (BHA)',
+  'Salix Alba Bark Extract': 'Weidenrinde (BHA-ähnlich)',
+  'Hexylresorcinol': 'Aufheller',
+  'Isobutylamido Thiazolyl Resorcinol': 'Aufheller',
+  'Acetyl Glucosamine': 'Aufheller',
+  'Glycyrrhiza Glabra Root Extract': 'Süßholz',
+  'Licochalcone A': 'Süßholz',
+  'Zinc Gluconate': 'Zink',
+  'Avena Sativa Kernel Extract': 'Hafer',
+  'Colloidal Oatmeal': 'Hafer',
   'Sodium Hyaluronate': 'Hyaluron',
   'Hyaluronic Acid': 'Hyaluron',
   'Urea': 'Urea',
@@ -105,6 +180,12 @@ const ACTIVES = {
   'Zinc Oxide': 'UV-Filter (mineralisch)',
   'Titanium Dioxide': 'UV-Filter (mineralisch)',
 };
+for (const n of ['Diethylamino Hydroxybenzoyl Hexyl Benzoate', 'Ethylhexyl Triazone', 'Bis-Ethylhexyloxyphenol Methoxyphenyl Triazine',
+  'Methylene Bis-Benzotriazolyl Tetramethylbutylphenol', 'Phenylbenzimidazole Sulfonic Acid', 'Disodium Phenyl Dibenzimidazole Tetrasulfonate',
+  'Butyl Methoxydibenzoylmethane', 'Octocrylene', 'Homosalate', 'Ethylhexyl Salicylate', 'Ethylhexyl Methoxycinnamate', 'Isoamyl P-Methoxycinnamate',
+  'Drometrizole Trisiloxane', 'Terephthalylidene Dicamphor Sulfonic Acid', 'Diethylhexyl Butamido Triazone', 'Phenylene Bis-Diphenyltriazine',
+  'Tris-Biphenyl Triazine', 'Methoxypropylamino Cyclohexenylidene Ethoxyethylcyanoacetate', 'Benzophenone-3', 'Benzophenone-4',
+  '4-Methylbenzylidene Camphor', 'Polysilicone-15', 'Ethylhexyl Dimethyl PABA']) ACTIVES[n] = 'UV-Filter (chemisch)';
 
 // Die 26 deklarationspflichtigen Duftstoff-Allergene (EU, Anhang III) plus Parfum
 const FRAGRANCE = [
@@ -143,18 +224,24 @@ for (const name of PRESERVATIVES) { CANON_BY_KEY.set(keyOf(name), name); addTag(
 for (const k of PRESERVATIVE_EXTRA_KEYS) { CANON_BY_KEY.set(k, '2-Bromo-2-Nitropropane-1,3-Diol'); }
 CANON_BY_KEY.set('bronidox', '5-Bromo-5-Nitro-1,3-Dioxane');
 
+// Stoffgruppen, die sich am Namen erkennen lassen
+function patternGroup(key) {
+  if (/^ceramide/.test(key)) return 'Ceramide';
+  if (/peptide\d|peptide$|^copper(tri)?peptide/.test(key)) return 'Peptide';
+  if (/hyaluron/.test(key)) return 'Hyaluron';
+  return null;
+}
 function tagsForCanon(canon) {
   const key = keyOf(canon);
   const tags = new Set(TAGS_BY_KEY.get(key) || []);
   if (/paraben$/.test(key)) tags.add('konservierer');
-  if (/^ceramide/.test(key)) tags.add('wirkstoff');
+  if (patternGroup(key)) tags.add('wirkstoff');
   return [...tags];
 }
 
 export function activeGroup(name) {
   if (ACTIVES[name]) return ACTIVES[name];
-  if (/^ceramide/.test(keyOf(name))) return 'Ceramide';
-  return null;
+  return patternGroup(keyOf(name));
 }
 
 // Großbuchstaben-Listen (wie auf Verpackungen) in lesbare Schreibweise bringen

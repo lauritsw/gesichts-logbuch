@@ -4,14 +4,14 @@
 
 import * as db from './db.js';
 import * as diag from './diag.js';
-import { loadImageLandmarker } from './capture.js';
+import { loadImageLandmarker, releaseImageLandmarker } from './capture.js';
 import {
   MAP_VERSION, GRID, MAP_SIZE, ZONE_LABELS, PHOTO_MAX, loadPhotoCanvas, detectLandmarks, composeMap, measureMap,
   measureSpot, blobToImageData, imageDataToBlob, zoneMask, PIMPLE_TYPES,
 } from './facemap.js';
 import { ZONE_KEYS } from './facemesh-data.js';
 import { chromophoreVectors, chromophores, median, mad, mean, pctChange, meanCI } from './color.js';
-import { todayStr } from './util.js';
+import { todayStr, onTrim } from './util.js';
 import { firstUse } from './knowledge.js';
 import { alignToRef, warpMap, toRefFrame } from './align.js';
 import { activeGroup } from './inci.js';
@@ -201,6 +201,13 @@ async function buildMap(sid, { force = false } = {}) {
 }
 
 const imageCache = new Map();
+// 3.6: im Hintergrund Speicher freigeben (nur wenn keine Karte berechnet wird und keine Aufnahme offen ist)
+onTrim(() => {
+  if (running.size || document.querySelector('.cam')) return;
+  imageCache.clear();
+  refImgCache = null;
+  releaseImageLandmarker();
+});
 async function mapImage(map) {
   if (imageCache.has(map.sessionId)) return imageCache.get(map.sessionId);
   const img = await blobToImageData(map.blob);

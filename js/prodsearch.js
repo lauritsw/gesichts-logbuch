@@ -17,12 +17,22 @@ export function norm(s) {
 export function loadIndex() {
   if (!indexP) {
     indexP = (async () => {
+      const { loadShared } = await import('./shared.js');
+      const sharedP = loadShared();
       const res = await fetch(URL_INDEX);
       if (!res.ok) throw new Error(`Produktliste nicht verfügbar (${res.status})`);
       const data = await res.json();
       const vocab = new Set();
       const base = data.foto_basis || 'https://images.openbeautyfacts.org/images/products/';
       const items = [];
+      // 3.6: gemeinsame Liste zuerst (eigene Einträge mit geprüfter Inhaltsstoffliste)
+      const shared = await sharedP;
+      for (const x of shared) {
+        const hay = norm(`${x.marke || ''} ${x.name}`);
+        const words = [...new Set(hay.split(' ').filter(Boolean))];
+        for (const w of words) vocab.add(w);
+        items.push({ code: x.barcode || '', name: x.name, brand: x.marke || '', shared: x, image: '', words, brandN: norm(x.marke || '') });
+      }
       for (const [code, name, brand, ing, img] of data.p) {
         if (!ing) continue; // nur Produkte mit Inhaltsstoffliste
         const hay = norm(`${brand} ${name}`);
@@ -30,7 +40,7 @@ export function loadIndex() {
         for (const w of words) vocab.add(w);
         items.push({ code, name, brand, ing: true, image: img ? base + img : '', words, brandN: norm(brand) });
       }
-      idx = { at: data.at, n: items.length, items, vocab: [...vocab] };
+      idx = { at: data.at, n: items.length - shared.length, nShared: shared.length, items, vocab: [...vocab] };
       tokenCache.clear();
       return idx;
     })().catch((e) => { indexP = null; throw e; });
@@ -121,6 +131,7 @@ export function searchIndex(query, limit = 60) {
     let score = sum;
     if (it.brandN && (it.brandN === q || q.startsWith(it.brandN + ' ') || it.brandN.startsWith(q))) score += 2;
     if (it.ing) score += 0.3;
+    if (it.shared) score += 1;
     score -= Math.min(1, it.name.length / 120);
     (hit === tokens.length ? full : partial).push({ it, score, hit });
   }
