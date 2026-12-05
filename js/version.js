@@ -1,8 +1,16 @@
 // Bei jedem Update zusammen mit VERSION in sw.js erhöhen.
-export const APP_VERSION = '3.6.0';
+export const APP_VERSION = '3.6.1';
 
 // Neuerungen je Version – nach einem Update einmal angezeigt (neueste zuerst eintragen)
 export const CHANGES = [
+  {
+    v: '3.6.1',
+    items: [
+      'Fotos: Die App vermerkt jeden Schritt eines Fotos. Bleibt sie hängen, steht beim nächsten Öffnen im Protokoll, bei welchem Schritt. Speichern bricht nach 25 s mit Meldung ab, statt zu hängen.',
+      'Das Protokoll zeigt beim Kamerastart jetzt auch Zoom und Kamera, und bei jedem Foto die Dauer.',
+      'Gemeinsame Produktliste: jetzt 7 Produkte, darunter deine – mit korrigierten Lesefehlern.',
+    ],
+  },
   {
     v: '3.6.0',
     items: [

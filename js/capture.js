@@ -255,7 +255,27 @@ function guideAngle(angle, pose, ref) {
 
 // ---------- Oberfläche ----------
 // opts: { angles, settings, pitchRef, hint, onPhoto(angle, blob, meta) → Promise<thumbUrl> }
+// 3.6.1: Jeder Schritt eines Fotos wird sofort (synchron) vermerkt. Bleibt die App hängen,
+// steht beim nächsten Öffnen im Protokoll, wo. Die volle Auflösung bleibt trotzdem an (Wunsch Laurits).
+const SHOT_KEY = 'gl-foto-schritt';
+const STEP_LABEL = {
+  start: 'Start', 'hires-umschalten': 'Umschalten auf volle Auflösung', 'hires-warten': 'Warten auf das große Bild',
+  'hires-bild': 'großes Bild nehmen', vorschaubild: 'Vorschaubild nehmen', aufbereitung: 'Gesicht suchen und zuschneiden',
+  'zweiter-versuch': 'zweiter Versuch', speichern: 'Speichern',
+};
+function lsGet(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch { return null; } }
+function lsSet(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+const camName = (f) => (f === 'environment' ? 'Rückkamera' : 'Frontkamera');
+const dayFmt = (t) => new Date(t).toLocaleString('de-DE', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' });
+// Ein Foto ist nicht fertig geworden (App hing oder wurde beendet) bzw. war sehr langsam
+function noteStuck(info, why) {
+  diag.log('foto', `${why}: ${info.angle}, ${camName(info.cam)}, Schritt „${STEP_LABEL[info.step] || info.step}“ (${dayFmt(info.t0 || info.t)}, ${info.v || '?'})`);
+}
+
 export function openCapture(opts) {
+  // hing das letzte Foto?
+  const stale = lsGet(SHOT_KEY);
+  if (stale) { lsSet(SHOT_KEY, null); noteStuck(stale, 'Letztes Foto nicht fertig geworden'); }
   return new Promise((resolve) => runCapture(opts, resolve));
 }
 
@@ -304,6 +324,14 @@ async function runCapture(opts, resolve) {
   const detCtx = detCanvas.getContext('2d');
   let lightOn = false, lastShot = null, starting = false, lastLm = null, badSince = 0;
   let switchT = null; // Zeiten beim Kamerawechsel (für die Messwerte)
+  let shotInfo = null; // laufendes Foto (3.6.1)
+  function step(name) {
+    if (!shotInfo) return;
+    shotInfo.step = name;
+    shotInfo.t = Date.now();
+    lsSet(SHOT_KEY, shotInfo);
+  }
+  function endShot() { shotInfo = null; lsSet(SHOT_KEY, null); }
   // Wachhund: steht das Kamerabild still oder hängt die Gesichtserkennung, wird neu gestartet
   let lastFrameAt = performance.now(), lastLoopAt = 0, lastRestart = 0, detectErrors = 0;
   let noFaceSince = 0, lastLmReset = 0, darkAt = 0, dark = false;
@@ -389,6 +417,13 @@ async function runCapture(opts, resolve) {
 
   function close(result = 'closed') {
     if (!running) return;
+    if (shotInfo) {
+      const info = shotInfo;
+      endShot();
+      const secs = Math.round((Date.now() - info.t0) / 1000);
+      if (secs >= 8) noteStuck(info, `Aufnahme nach ${secs} s während des Fotos ${result === 'hidden' ? 'verlassen' : 'geschlossen'}`);
+      else diag.log('foto', `Aufnahme während des Fotos ${result === 'hidden' ? 'verlassen' : 'geschlossen'} (${info.angle}, Schritt „${STEP_LABEL[info.step] || info.step}“, ${secs} s)`);
+    }
     running = false;
     cancelAnimationFrame(raf);
     document.removeEventListener('visibilitychange', onVis);
@@ -457,7 +492,13 @@ async function runCapture(opts, resolve) {
       } catch (e) { console.warn('Fotogrößen', e); }
     }
     await bigReady;
-    diag.log('kamera', `${rear() ? 'Rückkamera' : 'Frontkamera'} gestartet: ${video.videoWidth}×${video.videoHeight}`);
+    {
+      const ts = track.getSettings?.() || {}, tc = track.getCapabilities?.() || {};
+      const r2 = (v) => Math.round(v * 100) / 100;
+      const zoom = ts.zoom != null ? `Zoom ${r2(ts.zoom)}${tc.zoom ? ` (${r2(tc.zoom.min)}–${r2(tc.zoom.max)})` : ''}` : (tc.zoom ? `Zoom ? (${r2(tc.zoom.min)}–${r2(tc.zoom.max)})` : 'Zoom –');
+      const fps = ts.frameRate ? `, ${Math.round(ts.frameRate)} fps` : '';
+      diag.log('kamera', `${rear() ? 'Rückkamera' : 'Frontkamera'} gestartet: ${video.videoWidth}×${video.videoHeight}${fps}, ${zoom}${track.label ? `, „${track.label}“` : ''}`);
+    }
     lastFrameAt = performance.now();
     watchFrames();
     starting = false;
@@ -813,7 +854,9 @@ async function runCapture(opts, resolve) {
     const t0 = performance.now();
     let c = null, err = null, st = null, waited = 0;
     try {
+      step('hires-umschalten');
       await withTimeout(track.applyConstraints({ width: { ideal: mw }, height: { ideal: mh } }), 3000);
+      step('hires-warten');
       await waitUntil(() => video.videoWidth * video.videoHeight >= 0.8 * mw * mh, 3000);
       await nextFrames(3);
       // bis zu 1,5 s warten, bis Helligkeit/Farbe ruhig sind und zur Vorschau passen
@@ -827,6 +870,7 @@ async function runCapture(opts, resolve) {
         if ((calm && lightClose(st, ref)) || performance.now() > until) break;
         prev = st;
       }
+      step('hires-bild');
       c = grabFrameCanvas();
     } catch (e) {
       err = e;
@@ -834,7 +878,7 @@ async function runCapture(opts, resolve) {
       if (c) { c.width = 0; c.height = 0; }
       c = null;
     } finally {
-      withTimeout(track.applyConstraints(PREVIEW), 3000).catch((e) => { console.warn('Vorschau zurück', e); diag.log('kamera', `Vorschau zurückstellen: ${diag.errText(e)}`); });
+      withTimeout(track.applyConstraints(PREVIEW), 3000).catch((e) => { console.warn('Vorschau zurück', e); if (running) diag.log('kamera', `Vorschau zurückstellen: ${diag.errText(e)}`); });
     }
     const ms = performance.now() - t0;
     if (!c) {
@@ -862,6 +906,7 @@ async function runCapture(opts, resolve) {
     }
     const h = await grabHires();
     if (h) return { src: h.canvas, method: h.method };
+    step('vorschaubild');
     // iPhone: kein takePhoto() mehr – das iPhone bearbeitet Kamerafotos anders (Licht/Farben)
     // als das Videobild der übrigen Fotos; gleiche Größe wie die Vorschau ohnehin
     if (imageCapture && !IS_IOS) {
@@ -903,6 +948,7 @@ async function runCapture(opts, resolve) {
     }
     const r = await capturePhoto();
     if (video.paused) video.play().catch(() => {});
+    step('aufbereitung');
     const proc = await processPhoto(r.src, await imageLm, hint);
     if (r.src instanceof HTMLCanvasElement) { r.src.width = 0; r.src.height = 0; } // Speicher freigeben
     return { method: r.method, proc };
@@ -914,6 +960,8 @@ async function runCapture(opts, resolve) {
     okSince = 0;
     setRing(0);
     setMsg('Foto wird gespeichert …');
+    shotInfo = { angle, cam: facing, manual: !!manual, v: APP_VERSION, t0: Date.now() };
+    step('start');
     let shot, meta;
     try {
       shot = await withTimeout(takeAndProcess(), SHOT_TIMEOUT);
@@ -937,6 +985,7 @@ async function runCapture(opts, resolve) {
       if (running && check(shot)) {
         setMsg(shot.moved ? 'Bewegt – noch einmal, stillhalten' : 'Etwas unscharf – noch einmal, stillhalten');
         await new Promise((r) => setTimeout(r, 350));
+        step('zweiter-versuch');
         const second = await withTimeout(takeAndProcess(), SHOT_TIMEOUT);
         check(second);
         retried = true;
@@ -976,24 +1025,30 @@ async function runCapture(opts, resolve) {
       };
     } catch (e) {
       console.error(e);
-      diag.log('foto', `${angle} (${rear() ? 'Rückkamera' : 'Frontkamera'}${manual ? ', von Hand' : ''}) fehlgeschlagen: ${diag.errText(e)}`);
+      diag.log('foto', `${angle} (${rear() ? 'Rückkamera' : 'Frontkamera'}${manual ? ', von Hand' : ''}) fehlgeschlagen bei „${STEP_LABEL[shotInfo?.step] || '?'}“: ${diag.errText(e)}`);
       setMsg('Foto fehlgeschlagen: ' + (e.message || e));
+      endShot();
       busy = false;
       return;
     }
-    diag.log('foto', `${angle} ${rear() ? 'Rückkamera' : 'Frontkamera'}${manual ? ', von Hand' : ''}: ${meta.method} ${meta.photoW}×${meta.photoH}, Gesicht ${meta.faceFrom || 'nicht gefunden'}, Schärfe ${Math.round(meta.sharpness)}${meta.retried ? ', 2. Versuch' : ''}`);
-    if (!running) return;
+    const secs = shotInfo ? Math.round((Date.now() - shotInfo.t0) / 100) / 10 : null;
+    diag.log('foto', `${angle} ${rear() ? 'Rückkamera' : 'Frontkamera'}${manual ? ', von Hand' : ''}: ${meta.method} ${meta.photoW}×${meta.photoH}, Gesicht ${meta.faceFrom || 'nicht gefunden'}, Schärfe ${Math.round(meta.sharpness)}${meta.retried ? ', 2. Versuch' : ''}${secs != null ? `, ${String(secs).replace('.', ',')} s` : ''}`);
+    if (!running) { endShot(); return; }
+    step('speichern');
     if (angle === 'vorne' && pose && !manual) sessionFrontPitch = pose.pitch;
     try {
-      const url = await opts.onPhoto(angle, shot.proc.blob, meta);
+      const url = await withTimeout(opts.onPhoto(angle, shot.proc.blob, meta), SHOT_TIMEOUT);
       doneList.push({ angle, url, w: shot.proc.width, h: shot.proc.height, full: shot.proc.full });
       queue.splice(queue.indexOf(angle), 1);
     } catch (e) {
       console.error(e);
+      diag.log('foto', `${angle}: Speichern fehlgeschlagen: ${diag.errText(e)}`);
       setMsg('Speichern fehlgeschlagen: ' + (e.message || e));
+      endShot();
       busy = false;
       return;
     }
+    endShot();
     history = [];
     renderSteps();
     if (!queue.length) finish();

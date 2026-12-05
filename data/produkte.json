@@ -1,6 +1,6 @@
 {
   "hinweis": "Gemeinsame Produktliste der App Skincare. Neue Einträge: in der App „Für gemeinsame Liste kopieren“ und an Claude schicken.",
-  "stand": "2026-12-05",
+  "stand": "2026-12-06",
   "produkte": [
     {
       "name": "Zero Feel SPF 50",
@@ -12,8 +12,8 @@
       "quelle": "Händlerangaben (ohfeliz, Rossmann)"
     },
     {
-      "name": "Theramid Ceramide Treatment",
-      "marke": "Niche Beauty Lab",
+      "name": "Ceramide Treatment",
+      "marke": "Theramid",
       "barcode": "8436585434527",
       "art": "Serum",
       "groesse": "30 ml",
@@ -37,6 +37,41 @@
         "Madecassoside": "0.5"
       },
       "quelle": "Inhaltsstoffe: international-cosmetic.com; Barcode aus der Rossmann-Produktseite"
+    },
+    {
+      "name": "Ultra Sensitiv Waschgel",
+      "marke": "Isana Men",
+      "barcode": "4305615901343",
+      "art": "Reinigung",
+      "inhaltsstoffe": "Aqua, Coco-Glucoside, Cocamidopropyl Betaine, Pentylene Glycol, Glycerin, Xanthan Gum, Panthenol, Sodium Chloride, Caprylyl/Capryl Glucoside, Ethylhexylglycerin, Citric Acid",
+      "quelle": "Packung (Laurits), abgeglichen mit skinsort.com"
+    },
+    {
+      "name": "Gesichtscreme Beauty Expert NMF Base",
+      "marke": "Balea",
+      "barcode": "4070765029529",
+      "art": "Creme",
+      "inhaltsstoffe": "Aqua, Glycerin, Hydrogenated Vegetable Glycerides, Cetearyl Alcohol, Methyl Glucose Sesquistearate, Coco-Caprylate/Caprate, Helianthus Annuus Seed Oil, Panthenol, Lactic Acid, Prunus Armeniaca Kernel Oil, Simmondsia Chinensis Seed Oil, Sodium PCA, Squalane, Arginine, Urea, Pentylene Glycol, Tocopherol, Sodium Hyaluronate, Triethyl Citrate, Sphingolipids, Ceramide NP, Ceramide AP, Cholesterol, Phytosphingosine, p-Anisic Acid, Ceramide EOP, Microcrystalline Cellulose, Cellulose Gum, Sclerotium Gum, Xanthan Gum, Phospholipids, Polyglyceryl-10 Stearate, Polyglyceryl-6 Behenate, Behenic Acid, Glyceryl Stearate, Sodium Levulinate, Sodium Cetearyl Sulfate, Ethylhexylglycerin, Sodium Hydroxide, Sodium Citrate, Citric Acid, Phenoxyethanol, Potassium Sorbate",
+      "quelle": "Open Beauty Facts (ODbL)"
+    },
+    {
+      "name": "120h Liquid Hydrator",
+      "marke": "Nø Cosmetics",
+      "barcode": "4260524941272",
+      "art": "Sonstiges",
+      "inhaltsstoffe": "Aqua (Water), Panthenol, Pentylene Glycol, Glycerin, Propanediol, Niacinamide, Butylene Glycol, Ectoin, Amylopectin, Lithothamnion Calcareum Extract, Beta-Glucan, Phospholipids, Sphingolipids, Aloe Barbadensis Leaf Extract, Bioflavonoids, Brassica Oleracea Italica (Broccoli) Extract, Sodium PCA, Lysine, Histidine, Arginine, Aspartic Acid, Threonine, Serine, Glutamic Acid, Proline, Glycine, Alanine, Valine, Isoleucine, Leucine, Tyrosine, Phenylalanine, Allantoin, Xanthan Gum, Acacia Senegal Gum, 1,2-Hexanediol, Caprylyl Glycol, Tocopherol, Potassium Sorbate, Sodium Benzoate, Sodium Citrate, p-Anisic Acid, Lactic Acid",
+      "konzentrationen": {
+        "Panthenol": "5"
+      },
+      "quelle": "Packung (Laurits), Rezeptur ab 2026 laut skinsort.com"
+    },
+    {
+      "name": "Liquid Balancer",
+      "marke": "Nø Cosmetics",
+      "barcode": "4260524942255",
+      "art": "Sonstiges",
+      "inhaltsstoffe": "Aqua (Water), Propylene Glycol, Pentylene Glycol, Bifida Ferment Lysate, Saccharomyces/Xylinum/Black Tea Ferment, Inulin, Fructooligosaccharides, Beta Vulgaris (Beet) Root Extract, Maltodextrin, Lactobacillus Ferment, Fructose, Glycerin, Butylene Glycol, Hydroxyphenyl Propamidobenzoic Acid, Ascorbyl Palmitate, Avena Sativa (Oat) Leaf Extract, Saccharomyces Ferment Lysate Filtrate, Cellulose, Cellulose Gum, Citric Acid, Sodium Benzoate, Potassium Sorbate, Phenoxyethanol, Acetic Acid, Xanthan Gum, Lactic Acid, Potassium Lactate, Sodium Hydroxide",
+      "quelle": "Packung (Laurits), abgeglichen mit skinsort.com"
     }
   ]
 }
