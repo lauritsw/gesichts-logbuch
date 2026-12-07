@@ -1,8 +1,14 @@
 // Bei jedem Update zusammen mit VERSION in sw.js erhöhen.
-export const APP_VERSION = '3.6.1';
+export const APP_VERSION = '3.6.2';
 
 // Neuerungen je Version – nach einem Update einmal angezeigt (neueste zuerst eintragen)
 export const CHANGES = [
+  {
+    v: '3.6.2',
+    items: [
+      'Fotos: Nach dem Bild in voller Auflösung wartet die App jetzt, bis die Kamera wieder auf Vorschau zurückgeschaltet hat, bevor sie das Gesicht sucht. Beides gleichzeitig hat wahrscheinlich das Einfrieren mit schwarzem Bild ausgelöst.',
+    ],
+  },
   {
     v: '3.6.1',
     items: [

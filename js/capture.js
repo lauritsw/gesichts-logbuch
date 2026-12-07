@@ -260,7 +260,7 @@ function guideAngle(angle, pose, ref) {
 const SHOT_KEY = 'gl-foto-schritt';
 const STEP_LABEL = {
   start: 'Start', 'hires-umschalten': 'Umschalten auf volle Auflösung', 'hires-warten': 'Warten auf das große Bild',
-  'hires-bild': 'großes Bild nehmen', vorschaubild: 'Vorschaubild nehmen', aufbereitung: 'Gesicht suchen und zuschneiden',
+  'hires-bild': 'großes Bild nehmen', 'vorschau-zurueck': 'Zurückschalten auf Vorschau', vorschaubild: 'Vorschaubild nehmen', aufbereitung: 'Gesicht suchen und zuschneiden',
   'zweiter-versuch': 'zweiter Versuch', speichern: 'Speichern',
 };
 function lsGet(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch { return null; } }
@@ -877,10 +877,24 @@ async function runCapture(opts, resolve) {
       console.warn('Volle Auflösung', e);
       if (c) { c.width = 0; c.height = 0; }
       c = null;
-    } finally {
-      withTimeout(track.applyConstraints(PREVIEW), 3000).catch((e) => { console.warn('Vorschau zurück', e); if (running) diag.log('kamera', `Vorschau zurückstellen: ${diag.errText(e)}`); });
     }
     const ms = performance.now() - t0;
+    // 3.6.2: Zurückschalten abwarten, bis die Kamera wieder Vorschaubilder liefert – erst danach
+    // weiterrechnen. Auf dem iPhone läuft die Kamera im selben Grafikprozess wie Canvas und
+    // Gesichtserkennung; lief beides gleichzeitig, fror die App nachts mit schwarzem Bild ein
+    // (Protokoll 08.12.: hängen geblieben bei „Gesicht suchen und zuschneiden“).
+    step('vorschau-zurueck');
+    const tb = performance.now();
+    try {
+      await withTimeout(track.applyConstraints(PREVIEW), 3000);
+      await waitUntil(() => video.videoWidth && video.videoWidth * video.videoHeight <= 1.2 * vw * vh, 3000);
+      await nextFrames(2);
+    } catch (e) {
+      console.warn('Vorschau zurück', e);
+      if (running) diag.log('kamera', `Vorschau zurückstellen: ${diag.errText(e)}`);
+    }
+    const back = performance.now() - tb;
+    if (back > 2500 && running) diag.log('kamera', `Zurückschalten auf Vorschau langsam: ${Math.round(back)} ms`);
     if (!c) {
       markHires('error', ms);
       diag.log('foto', `Volle Auflösung fehlgeschlagen (${Math.round(ms)} ms): ${diag.errText(err || 'leeres Bild')}`);
