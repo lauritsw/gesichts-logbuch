@@ -4,14 +4,14 @@
 
 import * as db from './db.js';
 import * as diag from './diag.js';
-import { loadImageLandmarker, releaseImageLandmarker } from './capture.js';
+import { loadImageLandmarker } from './capture.js';
 import {
   MAP_VERSION, GRID, MAP_SIZE, ZONE_LABELS, PHOTO_MAX, loadPhotoCanvas, detectLandmarks, composeMap, measureMap,
   measureSpot, blobToImageData, imageDataToBlob, zoneMask, PIMPLE_TYPES,
 } from './facemap.js';
 import { ZONE_KEYS } from './facemesh-data.js';
 import { chromophoreVectors, chromophores, median, mad, mean, pctChange, meanCI } from './color.js';
-import { todayStr, onTrim } from './util.js';
+import { todayStr, onTrim, captureIdle } from './util.js';
 import { firstUse } from './knowledge.js';
 import { alignToRef, warpMap, toRefFrame } from './align.js';
 import { activeGroup } from './inci.js';
@@ -54,6 +54,7 @@ async function composeSession(sid, photos, force) {
   let landmarker = null;
   const items = [], lost = [];
   for (const ph of photos) {
+    await captureIdle();
     let lm = ph.analysis?.lm;
     // 3.4.3: Fotos ohne Gesichtspunkte nicht für immer ausschließen – bei „Erneut berechnen“
     // und nach diesem Update noch einmal suchen (früher blieb ein Fehlschlag gespeichert)
@@ -168,6 +169,7 @@ async function buildMap(sid, { force = false } = {}) {
     // an der Bezugskarte ausrichten
     let frame = null, align = null, alignInfo = null;
     try {
+      await captureIdle();
       const ref = await getRef(sid, sig, comp);
       frame = ref.at;
       if (!(ref.sid === sid && ref.sig === sig)) {
@@ -177,6 +179,7 @@ async function buildMap(sid, { force = false } = {}) {
         if (r.used) { comp.imageData = warpMap(comp.imageData, r.field, mask); align = r.field; }
       }
     } catch (e) { diag.log('karte', `${sid}: Ausrichten fehlgeschlagen – ${diag.errText(e)}`); }
+    await captureIdle();
     const nMaps = await db.count('maps');
     let meas, blob;
     try {
@@ -201,12 +204,12 @@ async function buildMap(sid, { force = false } = {}) {
 }
 
 const imageCache = new Map();
-// 3.6: im Hintergrund Speicher freigeben (nur wenn keine Karte berechnet wird und keine Aufnahme offen ist)
+// 3.6: im Hintergrund Speicher freigeben (nur wenn keine Karte berechnet wird und keine Aufnahme offen ist).
+// Die Gesichtserkennung selbst bleibt seit 3.7 erhalten (wie bis 3.5).
 onTrim(() => {
   if (running.size || document.querySelector('.cam')) return;
   imageCache.clear();
   refImgCache = null;
-  releaseImageLandmarker();
 });
 async function mapImage(map) {
   if (imageCache.has(map.sessionId)) return imageCache.get(map.sessionId);

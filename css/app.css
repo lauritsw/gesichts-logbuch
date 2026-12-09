@@ -474,7 +474,7 @@ textarea.input { min-height: 140px; resize: vertical; line-height: 1.4; }
 .sug-q { margin: 0 0 10px; }
 .sug-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
 .mkr.drag { stroke-width: 3px; }
-.map-wrap svg, .me-content svg, .lp-inner svg { filter: drop-shadow(0 0 1.2px rgba(255,255,255,.95)); }
+.map-wrap svg, .me-content svg, .me-marks, .lp-inner svg { filter: drop-shadow(0 0 1.2px rgba(255,255,255,.95)); }
 
 /* Karte zoomen (Ansicht) */
 .zoomview { position: relative; aspect-ratio: 1; overflow: hidden; border-radius: 14px; border: 1px solid var(--line); margin-bottom: 10px; touch-action: none; }
@@ -562,3 +562,6 @@ textarea.input { min-height: 140px; resize: vertical; line-height: 1.4; }
 .livetext-help { background: var(--seg-bg); border-radius: 12px; padding: 10px 12px; margin: 4px 0 10px; font-size: 15px; }
 .livetext-help ol { margin: 0; padding-left: 20px; }
 .livetext-help li { margin: 3px 0; }
+
+/* 3.7: Markierungen im Editor über der Karte (nicht mitgezoomt gezeichnet, Größe fest auf der Karte) */
+.me-marks { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; overflow: visible; }

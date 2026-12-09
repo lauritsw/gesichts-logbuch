@@ -129,6 +129,7 @@ async function boot() {
   state.settings = await loadSettings();
   state.slot = autoSlotNow();
   restoreUi();
+  checkLastSession();
   const hadData = !!(await db.kvGet('firstUse'));
   if (!hadData) await db.kvSet('firstUse', Date.now());
   registerSW();
@@ -167,7 +168,48 @@ function restoreUi() {
   if (u.autoSlot === false && u.slot) { state.slot = u.slot; state.autoSlot = false; }
 }
 let draftHook = null; // offener Produkt-Editor: Entwurf sofort sichern
+// 3.7: Hängt die App, lässt sich das von innen nicht melden. Darum schreibt sie jede Sekunde,
+// was gerade offen ist. Endet eine Sitzung im Vordergrund (ohne „ausgeblendet“), war sie
+// vermutlich eingefroren und wurde beendet → beim nächsten Start ins Protokoll.
+// Außerdem: Lücken im Sekundentakt = die App hat so lange nicht reagiert.
+const ALIVE_KEY = 'gl-lebt';
+function aliveInfo(extra = {}) {
+  return {
+    t: Date.now(), v: APP_VERSION, tab: state.tab,
+    cam: !!document.querySelector('.cam'), sheet: !!document.querySelector('.sheet-wrap'),
+    edit: !!document.querySelector('.mapedit'), maps: MAP_PENDING.size, ...extra,
+  };
+}
+function busyText(a) {
+  const TABS = { heute: 'Heute', verlauf: 'Verlauf', produkte: 'Produkte', auswertung: 'Auswertung', einstellungen: 'Einstellungen' };
+  return [`Ansicht ${TABS[a.tab] || a.tab}`, a.cam && 'Aufnahme offen', a.edit && 'Karten-Editor offen', a.sheet && 'Fenster offen',
+    a.maps && 'Karte wurde berechnet'].filter(Boolean).join(', ');
+}
+function checkLastSession() {
+  const a = lsGet(ALIVE_KEY);
+  if (a && !a.hidden && Date.now() - a.t < 12 * 3600000) {
+    const when = new Date(a.t).toLocaleString('de-DE', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    import('./diag.js').then((d) => d.log('app', `Letzte Sitzung endete im Vordergrund – vermutlich hängen geblieben (zuletzt ${when}, ${a.v}: ${busyText(a)})`)).catch(() => {});
+  }
+  lsSet(ALIVE_KEY, aliveInfo());
+  let last = Date.now(), visibleSince = Date.now();
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) visibleSince = Date.now(); });
+  window.addEventListener('pagehide', () => lsSet(ALIVE_KEY, aliveInfo({ hidden: true })));
+  setInterval(() => {
+    const now = Date.now();
+    const gap = now - last;
+    last = now;
+    if (document.hidden) return;
+    if (gap > 3000 && now - visibleSince > gap + 500) {
+      const a = aliveInfo();
+      import('./diag.js').then((d) => d.log('app', `App hat ${String(Math.round(gap / 100) / 10).replace('.', ',')} s nicht reagiert (${busyText(a)})`)).catch(() => {});
+    }
+    lsSet(ALIVE_KEY, aliveInfo());
+  }, 1000);
+}
+
 function onHidden() {
+  lsSet(ALIVE_KEY, aliveInfo({ hidden: true }));
   saveUi();
   try { draftHook?.(); } catch {}
   maybeApplyUpdate();
@@ -232,6 +274,7 @@ function maybeApplyUpdate() {
 }
 function applyUpdate() {
   saveUi();
+  lsSet(ALIVE_KEY, aliveInfo({ hidden: true }));
   state.applyingUpdate = true;
   clearInterval(state.updateTimer);
   state.updateWaiting?.postMessage('SKIP_WAITING');

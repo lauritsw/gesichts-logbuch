@@ -6,7 +6,7 @@ import * as db from './db.js';
 import { esc, uid, toast, fmtDay } from './util.js';
 import { MARK_ITEMS, itemFor, itemIcon, markerClass } from './types.js';
 
-const R_PX = 9;        // Markierung auf dem Bildschirm (Radius in Punkten)
+const R_PX = 9;        // Markierung ohne Zoom (Radius in Punkten); 3.7: wächst beim Zoomen mit der Karte mit
 const HIT_PX = 24;     // so nah muss man eine Markierung treffen
 const LOUPE = 136;     // Durchmesser der Lupe
 const HOLD_MS = 260;   // gedrückt halten, um eine Markierung zu verschieben
@@ -128,13 +128,13 @@ export async function openMapEditor(opts) {
     <div class="me-view">
       <div class="me-content">
         <img src="${mapUrl}" alt="Gesichtskarte" draggable="false">
-        <svg viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
       </div>
+      <svg class="me-marks"></svg>
       <div class="me-zoomhint">Mit zwei Fingern zoomen</div>
     </div>
     <div class="me-tip">Ziehen = markieren · Tippen = Erklärung · Markierung gedrückt halten = verschieben</div>
     <div class="me-palette">${MARK_ITEMS.map((it) => `<div class="me-item" data-key="${it.key}">${itemIcon(it, 34)}<span>${esc(it.short)}</span></div>`).join('')}</div>
-    <div class="me-loupe" hidden><div class="lp-inner"><img src="${mapUrl}" alt="" draggable="false"><svg viewBox="0 0 100 100" preserveAspectRatio="none"></svg></div><div class="lp-cross"></div></div>
+    <div class="me-loupe" hidden><div class="lp-inner"><img src="${mapUrl}" alt="" draggable="false"><svg preserveAspectRatio="none"></svg></div><div class="lp-cross"></div></div>
     <div class="me-ghost" hidden></div>`;
   document.body.appendChild(root);
   document.body.classList.add('no-scroll');
@@ -142,7 +142,7 @@ export async function openMapEditor(opts) {
 
   const view = root.querySelector('.me-view');
   const content = root.querySelector('.me-content');
-  const svg = content.querySelector('svg');
+  const svg = view.querySelector('.me-marks');
   const loupe = root.querySelector('.me-loupe');
   const lpInner = loupe.querySelector('.lp-inner');
   const lpImg = lpInner.querySelector('img');
@@ -169,24 +169,30 @@ export async function openMapEditor(opts) {
     drawMarkers();
   }
 
-  function sugCircles(rView) {
+  // Kreise in Bildschirm-Punkten: Lage (x0, y0) und Größe (w) der Karte auf dem Bildschirm,
+  // Radius fest auf der Karte (R_PX bei Zoom 1) → beim Zoomen bleibt der Kreis um die Stelle herum,
+  // die Linie bleibt gleich dünn.
+  function sugCircles(x0, y0, w, r) {
     return sugs.map((x) => {
-      const c = `cx="${(x.u * 100).toFixed(3)}" cy="${(x.v * 100).toFixed(3)}" r="${rView.toFixed(3)}"`;
+      const c = `cx="${(x0 + x.u * w).toFixed(1)}" cy="${(y0 + x.v * w).toFixed(1)}" r="${r.toFixed(1)}"`;
       return `<circle ${c} class="mkr sug-bg"/><circle ${c} class="mkr sug"/>`;
     }).join('');
   }
 
-  function circles(list, rView) {
+  function circles(list, x0, y0, w, r) {
     return list.map((p) => {
       const cls = markerClass(p);
       const dashed = p.kind === 'mal' || (p.healedDate && p.healedDate <= date);
-      return `<circle cx="${(p.u * 100).toFixed(3)}" cy="${(p.v * 100).toFixed(3)}" r="${rView.toFixed(3)}" class="${cls}${dashed ? ' dashed' : ''}"/>`;
+      return `<circle cx="${(x0 + p.u * w).toFixed(1)}" cy="${(y0 + p.v * w).toFixed(1)}" r="${r.toFixed(1)}" class="${cls}${dashed ? ' dashed' : ''}"/>`;
     }).join('');
   }
+  const rMap = () => R_PX / Math.max(1, content.offsetWidth); // Radius als Anteil der Kartenbreite
 
   function drawMarkers() {
-    const w = content.offsetWidth * zp.scale || 1;
-    svg.innerHTML = circles(items.filter((p) => p.id !== hideId), (R_PX / w) * 100) + sugCircles((R_PX / w) * 100);
+    const vr = view.getBoundingClientRect(), cr = content.getBoundingClientRect();
+    const x0 = cr.left - vr.left, y0 = cr.top - vr.top, w = cr.width || 1;
+    const r = rMap() * w;
+    svg.innerHTML = circles(items.filter((p) => p.id !== hideId), x0, y0, w, r) + sugCircles(x0, y0, w, r);
   }
 
   function uvAt(x, y) {
@@ -196,7 +202,7 @@ export async function openMapEditor(opts) {
 
   function hitMarker(x, y) {
     const r = content.getBoundingClientRect();
-    let best = null, bd = HIT_PX;
+    let best = null, bd = Math.max(HIT_PX, rMap() * r.width + 4); // im ganzen Kreis antippbar
     for (const p of [...items, ...sugs]) {
       const d = Math.hypot(r.left + p.u * r.width - x, r.top + p.v * r.height - y);
       if (d < bd) { bd = d; best = p; }
@@ -213,8 +219,10 @@ export async function openMapEditor(opts) {
     lpImg.style.height = lpSvg.style.height = `${W}px`;
     const off = `translate(${LOUPE / 2 - u * W}px, ${LOUPE / 2 - v * W}px)`;
     lpImg.style.transform = lpSvg.style.transform = off;
-    lpSvg.innerHTML = circles(items.filter((p) => p.id !== hideId), (R_PX / W) * 100) + sugCircles((R_PX / W) * 100)
-      + `<circle cx="${(u * 100).toFixed(3)}" cy="${(v * 100).toFixed(3)}" r="${((R_PX / W) * 100).toFixed(3)}" class="${markerClass(item)}${item.kind === 'mal' ? ' dashed' : ''} drag"/>`;
+    const rL = rMap() * W;
+    lpSvg.setAttribute('viewBox', `0 0 ${W} ${W}`);
+    lpSvg.innerHTML = circles(items.filter((p) => p.id !== hideId), 0, 0, W, rL) + sugCircles(0, 0, W, rL)
+      + `<circle cx="${(u * W).toFixed(1)}" cy="${(v * W).toFixed(1)}" r="${rL.toFixed(1)}" class="${markerClass(item)}${item.kind === 'mal' ? ' dashed' : ''} drag"/>`;
     let lx = x - LOUPE / 2, ly = y - LOUPE - 46;
     if (ly < 60) ly = y + 46;
     lx = Math.max(6, Math.min(window.innerWidth - LOUPE - 6, lx));
@@ -288,6 +296,7 @@ export async function openMapEditor(opts) {
     }
     if (!e.target.closest('.me-view')) return;
     e.preventDefault();
+    if (e.isPrimary) { pts.clear(); pinch = null; } // erster Finger einer neuen Berührung: alte Finger sind vorbei
     try { view.setPointerCapture?.(e.pointerId); } catch {}
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pts.size === 2) {
@@ -336,6 +345,10 @@ export async function openMapEditor(opts) {
   });
 
   const finish = async (e, cancel) => {
+    // 3.7: den Finger immer austragen – vorher blieb er nach Antippen/Verschieben einer Markierung
+    // in der Liste; der nächste einzelne Finger galt dann als zweiter → Verschieben zoomte.
+    pts.delete(e.pointerId);
+    if (pts.size < 2) pinch = null;
     if (drag && drag.pid === e.pointerId) {
       const d = drag;
       drag = null;
@@ -347,8 +360,6 @@ export async function openMapEditor(opts) {
       else opts.onEdit?.(d.p, reload);
       return;
     }
-    pts.delete(e.pointerId);
-    if (pts.size < 2) pinch = null;
     if (tap && tap.pid === e.pointerId) {
       const t = tap;
       tap = null;

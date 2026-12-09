@@ -19,7 +19,6 @@ import { kvGet, kvSet } from './db.js';
 import { processPhoto } from './photoproc.js';
 import * as diag from './diag.js';
 import { APP_VERSION } from './version.js';
-import { onTrim } from './util.js';
 
 const MODEL_LOCAL = new URL('../models/face_landmarker.task', import.meta.url).href;
 const MODEL_REMOTE = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
@@ -147,8 +146,8 @@ export function resetLandmarker() {
   landmarkerPromise = null;
   old?.then((lm) => { try { lm.close(); } catch {} }).catch(() => {});
 }
-// 3.6: Gesichtserkennung der Aufnahme im Hintergrund freigeben, wenn keine Aufnahme offen ist
-onTrim(() => { if (!document.querySelector('.cam')) resetLandmarker(); });
+// (3.6 gab die Gesichtserkennung im Hintergrund frei – seit 3.7 nicht mehr: sie bleibt wie bis 3.5
+// erhalten; das ständige Neu-Anlegen der GPU-Instanzen stand im Verdacht, die Aufnahme einfrieren zu lassen.)
 export function loadLandmarker(onStatus) {
   if (!landmarkerPromise) {
     landmarkerPromise = createLandmarker('VIDEO', onStatus).catch((e) => {
@@ -261,6 +260,8 @@ const SHOT_KEY = 'gl-foto-schritt';
 const STEP_LABEL = {
   start: 'Start', 'hires-umschalten': 'Umschalten auf volle Auflösung', 'hires-warten': 'Warten auf das große Bild',
   'hires-bild': 'großes Bild nehmen', 'vorschau-zurueck': 'Zurückschalten auf Vorschau', vorschaubild: 'Vorschaubild nehmen', aufbereitung: 'Gesicht suchen und zuschneiden',
+  'aufbereitung-verkleinern': 'Foto verkleinern', 'aufbereitung-erkennung': 'Gesichtspunkte auf dem Foto suchen',
+  'aufbereitung-schaerfe': 'Schärfe messen', 'aufbereitung-zuschnitt': 'zuschneiden', 'aufbereitung-jpeg': 'als JPEG speichern',
   'zweiter-versuch': 'zweiter Versuch', speichern: 'Speichern',
 };
 function lsGet(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch { return null; } }
@@ -384,8 +385,13 @@ async function runCapture(opts, resolve) {
     bigPhoto[facing] = e;
     try { await kvSet('bigPhoto', bigPhoto); } catch {}
   }
-  // Zweite Gesichtserkennung für die fertigen Fotos (Zuschnitt, Schärfe)
-  const imageLm = loadImageLandmarker().catch(() => null);
+  // 3.7: Die fertigen Fotos wertet dieselbe Gesichtserkennung aus wie das Live-Bild (VIDEO-Modus,
+  // Zeitstempel immer steigend). Bis 3.6 lief dafür eine zweite GPU-Instanz (IMAGE-Modus); genau bei
+  // diesem Schritt fror die App mehrmals mit schwarzem Bild ein (Protokolle 08. und 09.12.).
+  let lastTs = 0;
+  const nextTs = () => (lastTs = Math.max(lastTs + 1, Math.round(performance.now())));
+  const photoLm = { detect: (c) => (landmarker ? landmarker.detectForVideo(c, nextTs()) : null) };
+  const procStep = (n) => step(n);
 
   const small = document.createElement('canvas');
   const sctx = small.getContext('2d', { willReadFrequently: true });
@@ -699,7 +705,7 @@ async function runCapture(opts, resolve) {
     const dw = Math.round(vw * k), dh = Math.round(vh * k);
     if (detCanvas.width !== dw || detCanvas.height !== dh) { detCanvas.width = dw; detCanvas.height = dh; }
     detCtx.drawImage(video, 0, 0, dw, dh);
-    try { res = landmarker.detectForVideo(detCanvas, Math.round(now)); detectErrors = 0; } catch (e) {
+    try { res = landmarker.detectForVideo(detCanvas, nextTs()); detectErrors = 0; } catch (e) {
       console.warn(e);
       if (++detectErrors === 15) { setMsg('Gesichtserkennung hängt – wird neu gestartet …'); restartLandmarker(`Erkennung 15× fehlgeschlagen (${diag.errText(e)})`); }
       return;
@@ -939,7 +945,7 @@ async function runCapture(opts, resolve) {
     try {
       const blob = await withTimeout(imageCapture.takePhoto({ imageWidth: photoMax.w, imageHeight: photoMax.h }), 10000);
       if (video.paused) video.play().catch(() => {});
-      proc = await processPhoto(blob, await imageLm, hint);
+      proc = await processPhoto(blob, photoLm, hint, procStep);
     } catch (e) {
       console.warn('großes Foto', e);
       if (video.paused) video.play().catch(() => {});
@@ -963,7 +969,7 @@ async function runCapture(opts, resolve) {
     const r = await capturePhoto();
     if (video.paused) video.play().catch(() => {});
     step('aufbereitung');
-    const proc = await processPhoto(r.src, await imageLm, hint);
+    const proc = await processPhoto(r.src, photoLm, hint, procStep);
     if (r.src instanceof HTMLCanvasElement) { r.src.width = 0; r.src.height = 0; } // Speicher freigeben
     return { method: r.method, proc };
   }

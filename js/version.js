@@ -1,8 +1,18 @@
 // Bei jedem Update zusammen mit VERSION in sw.js erhöhen.
-export const APP_VERSION = '3.6.2';
+export const APP_VERSION = '3.7.0';
 
 // Neuerungen je Version – nach einem Update einmal angezeigt (neueste zuerst eintragen)
 export const CHANGES = [
+  {
+    v: '3.7.0',
+    items: [
+      'Fotos: Die App wertet die Fotos jetzt mit derselben Gesichtserkennung aus wie das Live-Bild, statt eine zweite zu starten. Genau an dieser Stelle ist sie mehrmals mit schwarzem Bild eingefroren.',
+      'Karten und Pickelsuche im Hintergrund pausieren, solange die Aufnahme offen ist.',
+      'Karten-Editor: Nach dem Antippen einer Markierung (z. B. „ist jetzt ein Pickelmal“) zoomte die Karte beim Verschieben – behoben.',
+      'Karten-Editor: Die Kreise bleiben beim Zoomen um die Stelle herum (wachsen mit der Karte mit), die Linie bleibt dünn.',
+      'Protokoll: Die App vermerkt, wenn sie eine Weile nicht reagiert hat oder zuletzt hängen geblieben ist – und bei welchem Teilschritt eines Fotos.',
+    ],
+  },
   {
     v: '3.6.2',
     items: [

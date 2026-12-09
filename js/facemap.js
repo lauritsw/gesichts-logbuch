@@ -8,6 +8,7 @@
 
 import { UV, TRI, TZONE, ZONE_KEYS } from './facemesh-data.js';
 import { LIN, labLin, odPlane, median } from './color.js';
+import { captureIdle } from './util.js';
 
 export const MAP_SIZE = 2048; // 3.3: doppelt so fein (vorher 1024), Fotos in voller Größe
 export const PIMPLE_TYPES = ['Mitesser offen', 'Mitesser geschlossen', 'Papel', 'Pustel', 'Knoten', 'Zyste', 'Weiß nicht'];
@@ -345,6 +346,7 @@ export async function composeMap(photos, { normalize = true } = {}) {
   const T = { load: 0, unwrap: 0, low: 0, high: 0 };
   let t0 = performance.now();
   for (const l of lay) {
+    await captureIdle();
     t0 = performance.now();
     const can = l.p.canvas || l.own || await l.p.load();
     T.load += performance.now() - t0; t0 = performance.now();

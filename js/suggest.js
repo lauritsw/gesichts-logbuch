@@ -5,7 +5,7 @@
 // bestätigst – Vorschläge allein ändern keine Auswertung.
 
 import * as db from './db.js';
-import { uid, onTrim } from './util.js';
+import { uid, onTrim, captureIdle } from './util.js';
 import { UV, TRI } from './facemesh-data.js';
 import { loadPhotoCanvas, facingPerTriangle, measureSpot, blobToImageData } from './facemap.js';
 import { DETECT_MODEL, detectCanvas, loadDetector, releaseDetector } from './detect.js';
@@ -123,6 +123,7 @@ export function ensureSuggestions(sid, { force = false, onStatus = null } = {}) 
     for (const ph of photos) {
       const lm = ph.analysis?.lm;
       if (!lm) continue;
+      await captureIdle();
       const can = await loadPhotoCanvas(ph.blob, PHOTO_SIDE);
       const W = can.width, H = can.height;
       const t0 = performance.now();

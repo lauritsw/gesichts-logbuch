@@ -75,10 +75,12 @@ function fromVideoHint(hint, W, H) {
   return { lm: hint.lm, union: hint.lm.flatMap(both) };
 }
 
-// landmarker: MediaPipe FaceLandmarker im IMAGE-Modus (oder null)
+// landmarker: Objekt mit detect(canvas) → MediaPipe-Ergebnis (oder null)
 // hint: { lm, aspect } Gesichtspunkte aus dem Videobild beim Auslösen (oder null)
 // src: Blob (Kamerafoto) oder Canvas (Videobild in voller Größe)
-export async function processPhoto(src, landmarker, hint = null) {
+// onStep: meldet den Teilschritt (3.7, fürs Protokoll, falls die App hängen bleibt)
+export async function processPhoto(src, landmarker, hint = null, onStep = null) {
+  const step = (n) => { try { onStep?.(n); } catch {} };
   const isCanvas = typeof HTMLCanvasElement !== 'undefined' && src instanceof HTMLCanvasElement;
   const { img, url, w: W, h: H } = isCanvas ? { img: src, url: null, w: src.width, h: src.height } : await decode(src);
   const blob = isCanvas ? null : src;
@@ -88,8 +90,10 @@ export async function processPhoto(src, landmarker, hint = null) {
       // zwei Größen probieren – die Gesichtssuche findet nicht jedes Gesicht in jeder Größe
       for (const side of [1280, 832]) {
         const s = Math.min(1, side / Math.max(W, H));
+        step('aufbereitung-verkleinern');
         const sm = canvas(Math.round(W * s), Math.round(H * s));
         sm.getContext('2d').drawImage(img, 0, 0, sm.width, sm.height);
+        step('aufbereitung-erkennung');
         try { lm = landmarker.detect(sm)?.faceLandmarks?.[0] || null; } catch (e) { console.warn('Gesichtspunkte', e); }
         release(sm);
         if (lm && lm.length < 468) lm = null;
@@ -124,12 +128,15 @@ export async function processPhoto(src, landmarker, hint = null) {
       faceW = 0.45 * Math.min(W, H);
       inner = [0.3 * W, 0.3 * H, 0.4 * W, 0.4 * H];
     }
+    step('aufbereitung-schaerfe');
     const sharp = sharpness(img, inner, faceW);
 
     let out = blob, outW = W, outH = H;
     if (crop && crop[2] * crop[3] < 0.85 * W * H) {
+      step('aufbereitung-zuschnitt');
       const c = canvas(crop[2], crop[3]);
       c.getContext('2d').drawImage(img, crop[0], crop[1], crop[2], crop[3], 0, 0, crop[2], crop[3]);
+      step('aufbereitung-jpeg');
       const b = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.92));
       release(c);
       if (b) { out = b; outW = crop[2]; outH = crop[3]; } else crop = null;

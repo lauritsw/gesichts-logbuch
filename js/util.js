@@ -217,3 +217,9 @@ export async function copyText(text, { done = 'Kopiert', title = 'Text' } = {}) 
   });
   return false;
 }
+
+// 3.7: Hintergrundarbeit (Karten, Erkennung) wartet, solange die Aufnahme offen ist –
+// Kamera und große Bildberechnungen gleichzeitig standen im Verdacht, die App einfrieren zu lassen.
+export async function captureIdle() {
+  while (typeof document !== 'undefined' && document.querySelector('.cam')) await new Promise((r) => setTimeout(r, 500));
+}
