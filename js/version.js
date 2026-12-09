@@ -1,8 +1,16 @@
 // Bei jedem Update zusammen mit VERSION in sw.js erhöhen.
-export const APP_VERSION = '3.7.0';
+export const APP_VERSION = '3.7.1';
 
 // Neuerungen je Version – nach einem Update einmal angezeigt (neueste zuerst eintragen)
 export const CHANGES = [
+  {
+    v: '3.7.1',
+    items: [
+      'Kein „Update bereit“-Balken mehr: Updates werden übernommen, sobald gerade nichts offen ist.',
+      'Keine Backup-Erinnerung mehr. Backups machst du, wann du willst, unten in den Einstellungen.',
+      'Dieses Fenster hat nur noch einen Knopf zum Schließen.',
+    ],
+  },
   {
     v: '3.7.0',
     items: [

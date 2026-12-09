@@ -234,7 +234,7 @@ function changesSince(from) {
 }
 function openChanges(list, { title = 'Update geladen', onClose = null } = {}) {
   openSheet(`
-    <div class="sheet-head"><span style="width:70px"></span><h2>${esc(title)}</h2><button class="linkbtn" data-action="sheet-close">OK</button></div>
+    <div class="sheet-head"><h2>${esc(title)}</h2></div>
     <p class="hint">Skincare ist jetzt auf Version ${APP_VERSION}. Fotos und Einträge sind unverändert.</p>
     ${list.map((c) => `<h3>Neu in ${esc(c.v)}</h3><ul class="changes">${c.items.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>`).join('')}
     <button class="btn primary block" data-action="sheet-close" style="margin-top:14px">Alles klar</button>`, { onClose });
@@ -291,7 +291,6 @@ function registerSW() {
         maybeApplyUpdate();
         if (state.applyingUpdate) return;
         if (!state.updateTimer) state.updateTimer = setInterval(maybeApplyUpdate, 3000);
-        if (state.tab === 'heute' || state.tab === 'einstellungen') render();
       }
     };
     if (reg.waiting) offer(reg.waiting);
@@ -377,10 +376,7 @@ actions['sheet-close'] = () => closeSheet();
 // ---------------------------------------------------------------------------
 async function bannersHtml({ backup = true } = {}) {
   let h = '';
-  if (state.updateWaiting) {
-    h += `<div class="banner"><strong>Update bereit</strong>Neue Version geladen – wird automatisch übernommen, sobald nichts mehr offen ist. Fotos und Einträge bleiben erhalten.
-      <button class="btn primary block" data-action="apply-update">Jetzt neu starten</button></div>`;
-  }
+  // 3.7.1: kein „Update bereit“-Balken mehr – Updates werden übernommen, sobald es passt
   if (!isStandalone() && !(await db.kvGet('dismissInstall'))) {
     h += `<div class="banner warm"><strong>Erst als App installieren</strong>
       <ol>
@@ -391,29 +387,12 @@ async function bannersHtml({ backup = true } = {}) {
       <div class="small" style="margin-top:8px">Danach nur noch über das Icon öffnen. Was du hier im Browser einträgst, erscheint nicht in der App, und Safari kann es nach 7 Tagen ohne Nutzung löschen.</div>
       <button class="btn ghost small" data-action="dismiss-install">Trotzdem im Browser nutzen</button></div>`;
   }
-  const photoCount = backup ? await db.count('photos') : 0;
-  if (photoCount > 0) {
-    const last = await db.kvGet('lastBackupAt');
-    const first = await db.kvGet('firstUse');
-    const every = state.settings.backupReminderDays;
-    const since = last ? Math.floor((Date.now() - last) / 86400000) : Math.floor((Date.now() - (first || Date.now())) / 86400000);
-    if (since >= every) {
-      h += `<div class="banner warm"><strong>Zeit für ein Backup</strong>
-        ${last ? `Letztes Backup vor ${since} Tagen.` : 'Noch kein Backup gemacht.'} Wird das App-Icon gelöscht, sind alle Daten weg.
-        <button class="btn primary block" data-action="backup-goto">Backup erstellen</button></div>`;
-    }
-  }
+  // 3.7.1: keine Backup-Erinnerung mehr (Wunsch Laurits) – Backup gibt es in den Einstellungen
   return h;
 }
 
 actions['dismiss-install'] = async () => { await db.kvSet('dismissInstall', true); render(); };
-actions['apply-update'] = () => applyUpdate();
 actions['show-changes'] = () => openChanges(CHANGES.slice(0, 3), { title: 'Neuerungen' });
-actions['backup-goto'] = async () => {
-  state.tab = 'einstellungen';
-  await render({ keepScroll: false });
-  document.getElementById('backup-card')?.scrollIntoView({ block: 'start' });
-};
 
 // ---------------------------------------------------------------------------
 // HEUTE
@@ -1916,8 +1895,6 @@ VIEWS.einstellungen = async () => {
          <p class="small muted" style="margin:8px 0 0">Im Teilen-Menü „In Dateien sichern“ wählen.</p>`
       : `<button class="btn primary block" data-action="backup-build">Backup erstellen</button>`}
     <label class="btn block" style="margin-top:10px;position:relative">Backup wiederherstellen<input type="file" data-change="restore" style="position:absolute;width:1px;height:1px;opacity:0;pointer-events:none"></label>
-    <div class="field-row" style="margin-top:8px"><div class="label">Erinnern alle … Tage</div><div class="seg">${[3, 7, 14, 30].map((d) =>
-      `<button data-action="set-reminder" data-v="${d}" class="${s.backupReminderDays === d ? 'on' : ''}">${d}</button>`).join('')}</div></div>
   </section>`;
 
   // 3.6: gemeinsame Produktliste
@@ -2006,7 +1983,6 @@ changes.opt = async (el) => { state.settings[el.dataset.key] = el.checked; await
 actions['set-distance'] = async (el) => { state.settings.distance = el.dataset.v; await saveSettings(state.settings); render(); };
 actions['set-camera'] = async (el) => { state.settings.camera = el.dataset.v; await saveSettings(state.settings); render(); };
 actions.camtest = async () => { (await import('./camtest.js')).openCameraTest(); };
-actions['set-reminder'] = async (el) => { state.settings.backupReminderDays = Number(el.dataset.v); await saveSettings(state.settings); render(); };
 actions.persist = async () => {
   try { state.persisted = await navigator.storage.persist(); } catch {}
   toast(state.persisted ? 'Dauerhafter Speicher aktiv' : 'iOS hat abgelehnt – App vom Home-Bildschirm aus öffnen');
@@ -2016,7 +1992,7 @@ actions['check-update'] = async () => {
   if (!state.swReg) { toast('Updates nur in der installierten App'); return; }
   toast('Suche nach Updates …');
   try { await state.swReg.update(); } catch {}
-  setTimeout(() => { if (!state.updateWaiting) toast('Kein Update gefunden'); }, 4000);
+  setTimeout(() => toast(state.updateWaiting ? 'Update gefunden – wird übernommen, sobald nichts offen ist' : 'Kein Update gefunden', 3500), 4000);
 };
 
 actions['maps-rebuild'] = async () => {

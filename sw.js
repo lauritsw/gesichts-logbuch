@@ -2,7 +2,7 @@
 // Bei jedem Update VERSION erhöhen (gleich wie in js/version.js).
 // Fotos und Einträge liegen in IndexedDB und werden hier nie angefasst.
 
-const VERSION = '3.7.0';
+const VERSION = '3.7.1';
 const CACHE = `gl-app-${VERSION}`;
 const ORT_CACHE = 'gl-ort-1.31.1';
 const OCR_CACHE = 'gl-ocr-7.0.0';
