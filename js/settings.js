@@ -12,6 +12,7 @@ export const ANGLE_LABELS = {
 
 export const INPUT_LABELS = {
   pflege: 'Pflege',
+  wasser: 'Option „Nur mit Wasser gewaschen“',
   gefuehl: 'Hautgefühl',
   zucker: 'Zucker',
   sport: 'Sport',
@@ -31,7 +32,7 @@ export const CAMERA_OPTIONS = {
 
 export const DEFAULT_SETTINGS = {
   angles: { vorne: true, links: true, rechts: true, unten: false, oben: false },
-  inputs: { pflege: true, gefuehl: true, zucker: true, sport: true, rasur: true },
+  inputs: { pflege: true, wasser: true, gefuehl: true, zucker: true, sport: true, rasur: true },
   autoShutter: true,
   showMetrics: true,
   distance: 'mittel',

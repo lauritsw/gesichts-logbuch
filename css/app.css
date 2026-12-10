@@ -565,3 +565,35 @@ textarea.input { min-height: 140px; resize: vertical; line-height: 1.4; }
 
 /* 3.7: Markierungen im Editor über der Karte (nicht mitgezoomt gezeichnet, Größe fest auf der Karte) */
 .me-marks { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; overflow: visible; }
+
+/* 3.8: Produkte in der Pflege – eine Zeile je Produkt, gleich breit, eckiger */
+.prod-rows { display: flex; flex-direction: column; gap: 8px; }
+.prod-row {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--ink);
+  font-size: 16px; text-align: left;
+}
+.prod-row.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.prod-row .num {
+  flex: none; display: inline-flex; width: 24px; height: 24px; border-radius: 6px; align-items: center; justify-content: center;
+  border: 1px solid var(--line); font-size: 13px; font-weight: 700;
+}
+.prod-row.on .num { border-color: transparent; background: color-mix(in srgb, var(--accent-ink) 22%, transparent); }
+.prod-row .nm { flex: 1; min-width: 0; line-height: 1.3; overflow-wrap: anywhere; }
+.prod-row .star { flex: none; color: var(--gold); }
+.prod-row.on .star { color: inherit; }
+
+/* 3.8: Update wird geladen – sperrt die Bedienung bis zum Neustart */
+.updating { position: fixed; inset: 0; z-index: 300; display: flex; align-items: center; justify-content: center;
+  background: color-mix(in srgb, var(--bg) 92%, transparent); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+.updating .up-box { display: flex; flex-direction: column; align-items: center; gap: 14px; font-size: 17px; font-weight: 600; color: var(--ink); }
+.spinner.big { width: 34px; height: 34px; border-width: 3px; }
+
+/* 3.9: Einflussfaktoren */
+.infl { display: flex; justify-content: space-between; gap: 12px; margin-top: 6px; font-size: 15px; }
+.infl span { color: var(--muted); }
+.infl b { font-weight: 600; text-align: right; }
+.infl.sig b { font-weight: 700; }
+.infl.sig.mehr b { color: var(--warm); }
+.infl + .reason { margin-top: 0; }
+.prod-row.water .num { font-size: 15px; }

@@ -80,6 +80,7 @@ function guessType(tags = []) {
   const t = tags.join(' ');
   if (/sun|solaire|spf/.test(t)) return 'Sonnenschutz';
   if (/cleans|wash|demaquill|nettoy|reinig/.test(t)) return 'Reinigung';
+  if (/toner|tonique|tonic|gesichtswasser|lotion-tonique|essence/.test(t)) return 'Toner';
   if (/serum/.test(t)) return 'Serum';
   if (/cream|creme|moistur|lotion|hydrat/.test(t)) return 'Creme';
   return '';

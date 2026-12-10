@@ -174,16 +174,16 @@ async function buildMap(sid, { force = false } = {}) {
       frame = ref.at;
       if (!(ref.sid === sid && ref.sig === sig)) {
         const mask = zoneMask();
-        const r = alignToRef(comp.imageData, await refImageData(ref), mask);
+        const r = await alignToRef(comp.imageData, await refImageData(ref), mask);
         alignInfo = { blocks: r.blocks, before: Math.round(r.before * 1000) / 1000, after: Math.round(r.after * 1000) / 1000, px: Math.round(r.mean * MAP_SIZE), used: r.used, ms: r.ms };
-        if (r.used) { comp.imageData = warpMap(comp.imageData, r.field, mask); align = r.field; }
+        if (r.used) { comp.imageData = await warpMap(comp.imageData, r.field, mask); align = r.field; }
       }
     } catch (e) { diag.log('karte', `${sid}: Ausrichten fehlgeschlagen – ${diag.errText(e)}`); }
     await captureIdle();
     const nMaps = await db.count('maps');
     let meas, blob;
     try {
-      meas = measureMap(comp.imageData, { wantSamples: nMaps < 12 });
+      meas = await measureMap(comp.imageData, { wantSamples: nMaps < 12 });
       blob = await imageDataToBlob(comp.imageData);
       if (!blob) throw new Error('Kartenbild ließ sich nicht speichern');
     } catch (e) { throw stageError('Auswerten', e); }
@@ -858,6 +858,7 @@ export async function computeReport() {
       zones: zonesCount,
     },
     events, rosacea,
+    lists: { maps, pimples, sessions, days, products }, // 3.9: für die Einfluss-Auswertung
   };
 }
 

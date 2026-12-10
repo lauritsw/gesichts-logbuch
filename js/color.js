@@ -122,7 +122,8 @@ function mulberry32(a) {
 export function mean(a) { return a.reduce((s, x) => s + x, 0) / a.length; }
 export function median(a) {
   if (!a.length) return NaN;
-  const s = [...a].sort((x, y) => x - y), m = s.length >> 1;
+  // 3.8: große Listen als Zahlenfeld sortieren (gleiches Ergebnis, ein Vielfaches schneller)
+  const s = a.length > 64 && !a.some(Number.isNaN) ? Float64Array.from(a).sort() : [...a].sort((x, y) => x - y), m = s.length >> 1;
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 }
 export function mad(a) {

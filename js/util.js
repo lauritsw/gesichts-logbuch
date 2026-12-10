@@ -223,3 +223,13 @@ export async function copyText(text, { done = 'Kopiert', title = 'Text' } = {}) 
 export async function captureIdle() {
   while (typeof document !== 'undefined' && document.querySelector('.cam')) await new Promise((r) => setTimeout(r, 500));
 }
+
+// 3.8: Lange Berechnungen (Gesichtskarte, Ausrichtung) in kleine Stücke teilen, damit die App
+// dazwischen auf Antippen reagiert. Protokoll 10.12.: 6,9 s keine Reaktion während eine Karte entstand.
+export function makeYielder(budgetMs = 25) {
+  let last = performance.now();
+  return {
+    due: () => performance.now() - last > budgetMs,
+    pause: () => new Promise((r) => setTimeout(() => { last = performance.now(); r(); }, 0)),
+  };
+}

@@ -8,7 +8,7 @@
 
 import { UV, TRI, TZONE, ZONE_KEYS } from './facemesh-data.js';
 import { LIN, labLin, odPlane, median } from './color.js';
-import { captureIdle } from './util.js';
+import { captureIdle, makeYielder } from './util.js';
 
 export const MAP_SIZE = 2048; // 3.3: doppelt so fein (vorher 1024), Fotos in voller Größe
 export const PIMPLE_TYPES = ['Mitesser offen', 'Mitesser geschlossen', 'Papel', 'Pustel', 'Knoten', 'Zyste', 'Weiß nicht'];
@@ -197,13 +197,14 @@ function affine(s, d) {
 }
 
 // Ein Foto auf die Vorlage abwickeln → { rgba, cov (1 = Stelle von diesem Foto abgedeckt), Blocksummen }
-function unwrap(src, lm, facing) {
+async function unwrap(src, lm, facing, Y) {
   const M = MAP_SIZE, W = src.width, H = src.height;
   const c = canvas(M, M), ctx = c.getContext('2d', { willReadFrequently: true });
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   const tri = new Uint8Array(M * M);
   for (let t = 0; t < NT; t++) {
+    if ((t & 7) === 0 && Y.due()) await Y.pause();
     if (facing[t] < MIN_FACING) continue;
     const s = [], d = [];
     for (let k = 0; k < 3; k++) {
@@ -235,6 +236,7 @@ function unwrap(src, lm, facing) {
   const cov = tri, L = M / LOWF, LL = L * L;
   const sr = new Float32Array(LL), sg = new Float32Array(LL), sb = new Float32Array(LL), cnt = new Float32Array(LL);
   for (let y = 0; y < M; y++) {
+    if ((y & 63) === 0 && Y.due()) await Y.pause();
     const qy = (y >> 2) * L;
     for (let x = 0, p = y * M; x < M; x++, p++) {
       if (!cov[p]) continue;
@@ -298,6 +300,8 @@ export async function composeMap(photos, { normalize = true } = {}) {
   if (!photos.length) return null;
   // Frontfoto zuerst: Es ist die Bezugsgröße für Helligkeit und Farbe
   const order = [...photos].sort((a, b) => (b.angle === 'vorne') - (a.angle === 'vorne'));
+  const Y = makeYielder();
+  const tick = async () => { if (Y.due()) await Y.pause(); };
 
   // 1) Auswahl aus der Geometrie: welches Foto zeigt welche Stelle (grobe Auflösung)
   const lay = [];
@@ -309,6 +313,7 @@ export async function composeMap(photos, { normalize = true } = {}) {
     const Q = boxBlur(F.slice(), L, R_SEL, 3);
     if (p.angle === 'vorne') for (let q = 0; q < LL; q++) Q[q] += FRONT_BIAS;
     lay.push({ p, own, F, Q });
+    await tick();
   }
   const Qmax = new Float32Array(LL).fill(-1);
   for (const l of lay) for (let q = 0; q < LL; q++) if (l.F[q] > 0 && l.Q[q] > Qmax[q]) Qmax[q] = l.Q[q];
@@ -323,6 +328,7 @@ export async function composeMap(photos, { normalize = true } = {}) {
     // dieselbe Auswahl für beide Ebenen: feine Einzelheiten mit schmalem, Helligkeit mit breitem Übergang
     l.wH = boxBlur(l.sel.slice(), L, 1, 2);
     l.wL = boxBlur(l.sel, L, R_LOW, 3);
+    await tick();
   }
 
   // Bilinear von grob (L) auf fein (M): Spalten-Indizes einmal vorberechnen
@@ -350,7 +356,8 @@ export async function composeMap(photos, { normalize = true } = {}) {
     t0 = performance.now();
     const can = l.p.canvas || l.own || await l.p.load();
     T.load += performance.now() - t0; t0 = performance.now();
-    const { rgba, cov, sr, sg, sb, cnt } = unwrap(can, l.p.lm, facingPerTriangle(l.p.lm, can.width, can.height));
+    await tick();
+    const { rgba, cov, sr, sg, sb, cnt } = await unwrap(can, l.p.lm, facingPerTriangle(l.p.lm, can.width, can.height), Y);
     if (can !== l.p.canvas) release(can); // selbst geladene Fotos gleich freigeben
     l.own = null;
     T.unwrap += performance.now() - t0; t0 = performance.now();
@@ -382,6 +389,7 @@ export async function composeMap(photos, { normalize = true } = {}) {
         const A = new Float32Array(LL), B = new Float32Array(LL);
         for (let q = 0; q < LL; q++) if (m[q]) { A[q] = rs[c][q]; B[q] = ls[c][q]; }
         boxBlur(A, L, R_GAIN, 3); boxBlur(B, L, R_GAIN, 3);
+        await tick();
         for (let q = 0; q < LL; q++) {
           if (!(B[q] > 1) || !(Mb[q] > 1e-3)) continue;
           const loc = Math.min(1.6, Math.max(0.6, A[q] / B[q])), t = Math.min(1, Mb[q] / 0.15);
@@ -390,6 +398,7 @@ export async function composeMap(photos, { normalize = true } = {}) {
       }
     }
     // grobe Ebene (weichgezeichnet, nur aus abgedeckten Pixeln)
+    await tick();
     const cb = boxBlur(cnt.slice(), L, R_LOW, 3);
     const lr = boxBlur(sr, L, R_LOW, 3), lg = boxBlur(sg, L, R_LOW, 3), lb = boxBlur(sb, L, R_LOW, 3);
     const [G0, G1, G2] = G;
@@ -402,6 +411,7 @@ export async function composeMap(photos, { normalize = true } = {}) {
     // feine Einzelheiten = Foto − grobe Ebene, gewichtet aufsummieren
     const wH = l.wH;
     for (let y = 0; y < M; y++) {
+      if ((y & 63) === 0 && Y.due()) await Y.pause();
       const [r0, r1, ty] = rowOf(y), uy = 1 - ty;
       for (let x = 0, p = y * M; x < M; x++, p++) {
         if (!cov[p]) continue;
@@ -423,6 +433,7 @@ export async function composeMap(photos, { normalize = true } = {}) {
   }
   t0 = performance.now();
 
+  await tick();
   // 3) grobe Ebene: gleiche Auswahl, breiter überblendet
   const LR = new Float32Array(LL), LG = new Float32Array(LL), LB = new Float32Array(LL), LW = new Float32Array(LL);
   for (const l of lay) {
@@ -470,7 +481,9 @@ export async function composeMap(photos, { normalize = true } = {}) {
   const o = out.data;
   const mask = zoneMask();
   let covered = 0;
+  await tick();
   for (let y = 0; y < M; y++) {
+    if ((y & 63) === 0 && Y.due()) await Y.pause();
     const [r0, r1, ty] = rowOf(y);
     for (let x = 0; x < M; x++) {
       const p = y * M + x;
@@ -486,7 +499,8 @@ export async function composeMap(photos, { normalize = true } = {}) {
       covered++;
     }
   }
-  const exposure = normalize ? normalizeExposure(out, mask) : 1;
+  await tick();
+  const exposure = normalize ? await normalizeExposure(out, mask, Y) : 1;
   T.final = performance.now() - t0;
   return {
     imageData: out, exposure: Math.round(exposure * 1000) / 1000, ms: Object.fromEntries(Object.entries(T).map(([k, v]) => [k, Math.round(v)])), share,
@@ -504,10 +518,11 @@ function toSRGB(c) {
   const v = c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
   return Math.max(0, Math.min(255, Math.round(v * 255)));
 }
-function normalizeExposure(out, mask) {
+async function normalizeExposure(out, mask, Y) {
   const o = out.data, N = MAP_SIZE * MAP_SIZE, ys = [];
   const calm = new Set([ZONE_KEYS.indexOf('stirn'), ZONE_KEYS.indexOf('wange_r'), ZONE_KEYS.indexOf('wange_l')]);
   for (let p = 0; p < N; p += 3) {
+    if ((p & 131071) < 3 && Y.due()) await Y.pause();
     if (!calm.has(mask[p])) continue;
     const r = o[4 * p], g = o[4 * p + 1], b = o[4 * p + 2];
     if (r + g + b < 45 || Math.max(r, g, b) >= 250) continue;
@@ -517,7 +532,9 @@ function normalizeExposure(out, mask) {
   const k = Math.min(2, Math.max(0.5, TARGET_Y / median(ys)));
   const lut = new Uint8Array(256);
   for (let v = 0; v < 256; v++) lut[v] = toSRGB(LIN[v] * k);
+  if (Y.due()) await Y.pause();
   for (let p = 0; p < N; p++) {
+    if ((p & 131071) === 0 && Y.due()) await Y.pause();
     if (mask[p] === -2) continue;
     o[4 * p] = lut[o[4 * p]]; o[4 * p + 1] = lut[o[4 * p + 1]]; o[4 * p + 2] = lut[o[4 * p + 2]];
   }
@@ -533,8 +550,9 @@ function valid(d, p, mask) {
 }
 
 // Zonenwerte, Raster und ggf. Proben für die Farbtrennung
-export function measureMap(imageData, { wantSamples = false } = {}) {
+export async function measureMap(imageData, { wantSamples = false } = {}) {
   const M = MAP_SIZE, d = imageData.data, mask = zoneMask();
+  const Y = makeYielder();
   const za = ZONE_KEYS.map(() => []), zl = ZONE_KEYS.map(() => []);
   const zp = ZONE_KEYS.map(() => [0, 0, 0]);
   const G = GRID, cell = M / G;
@@ -542,6 +560,7 @@ export function measureMap(imageData, { wantSamples = false } = {}) {
   const samples = [];
   const S = MEAS_STEP;
   for (let y = 0; y < M; y += S) {
+    if (Y.due()) await Y.pause();
     for (let x = 0; x < M; x += S) {
       const p = y * M + x;
       if (!valid(d, p, mask)) continue;

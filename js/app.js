@@ -10,7 +10,7 @@ import {
   toast, openSheet, closeSheet, confirmDialog, makeThumb, blobUrl, swapUrlGeneration, isStandalone, median,
   copyText, trimMemory,
 } from './util.js';
-import { parseIngredients, TAG_LABELS, INCI_VERSION } from './inci.js';
+import { parseIngredients, TAG_LABELS, INCI_VERSION, activeGroup } from './inci.js';
 import {
   ANGLE_ORDER, ANGLE_LABELS, INPUT_LABELS, DISTANCE_OPTIONS, CAMERA_OPTIONS,
   loadSettings, saveSettings, enabledAngles,
@@ -29,10 +29,8 @@ const state = {
   autoSlot: true,
   settings: null,
   swReg: null,
-  updateWaiting: null,
   applyingUpdate: false,
-  updateTimer: null,
-  lastInput: 0,
+  updateFound: false,
   pendingBackup: null,
   histLimit: 30,
   persisted: null,
@@ -49,7 +47,7 @@ const SLOT_HINT = {
   morgen: 'Direkt nach dem Aufstehen – vor dem Waschen und vor der Rasur.',
   abend: 'Direkt nach dem Waschen – vor dem Eincremen, ohne Wartezeit.',
 };
-const PRODUCT_TYPES = ['Reinigung', 'Serum', 'Creme', 'Sonnenschutz', 'Sonstiges'];
+const PRODUCT_TYPES = ['Reinigung', 'Toner', 'Serum', 'Creme', 'Sonnenschutz', 'Sonstiges'];
 const FEEL_ART = ['Brennen', 'Stechen/Kribbeln', 'Jucken', 'Spannen', 'Trockenheit/Schuppen', 'Rötung nach dem Auftragen'];
 const FEEL_STAERKE = ['leicht', 'mittel', 'stark'];
 const FEEL_ZEIT = ['direkt nach dem Auftragen', 'einige Stunden später', 'den ganzen Tag'];
@@ -212,7 +210,6 @@ function onHidden() {
   lsSet(ALIVE_KEY, aliveInfo({ hidden: true }));
   saveUi();
   try { draftHook?.(); } catch {}
-  maybeApplyUpdate();
   if (!state.applyingUpdate) trimMemory();
 }
 function restoreProductDraft() {
@@ -259,45 +256,50 @@ async function reparseProducts() {
 }
 
 // ---------------------------------------------------------------------------
-// 3.6: Updates selbst übernehmen – sobald nichts offen ist (kein Fenster, keine Kamera,
-// keine Eingabe) oder die App in den Hintergrund geht. Danach zeigt sie die Neuerungen.
+// 3.8: Updates sofort übernehmen. Findet die App beim Start (oder beim Zurückkehren) eine neue
+// Version, sperrt sie die Bedienung mit „Update wird geladen …“, lädt die Dateien und startet neu.
+// Danach zeigt sie einmal, was neu ist. (3.6–3.7 warteten, bis gerade nichts offen war.)
 // ---------------------------------------------------------------------------
-function busyUi() {
-  return !!document.querySelector('.sheet-wrap, .cam, .viewer, .mapview, .mapedit')
-    || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '');
+function showUpdating() {
+  if (document.querySelector('.updating')) return;
+  const el = document.createElement('div');
+  el.className = 'updating';
+  el.innerHTML = '<div class="up-box"><div class="spinner big"></div><p>Update wird geladen …</p></div>';
+  document.body.appendChild(el);
 }
-function maybeApplyUpdate() {
-  if (!state.updateWaiting || state.applyingUpdate) return;
-  if (busyUi()) return;
-  if (!document.hidden && Date.now() - state.lastInput < 2500) return;
-  applyUpdate();
-}
-function applyUpdate() {
+function hideUpdating() { document.querySelector('.updating')?.remove(); }
+function applyUpdate(w) {
+  if (state.applyingUpdate) return;
   saveUi();
+  try { draftHook?.(); } catch {}
   lsSet(ALIVE_KEY, aliveInfo({ hidden: true }));
   state.applyingUpdate = true;
-  clearInterval(state.updateTimer);
-  state.updateWaiting?.postMessage('SKIP_WAITING');
+  w.postMessage('SKIP_WAITING');
   setTimeout(() => location.reload(), 3000);
+}
+function takeUpdate(w) {
+  if (!w || !navigator.serviceWorker.controller) return; // Erstinstallation: nichts zu tun
+  // Während einer Aufnahme nicht unterbrechen – danach sofort
+  if (document.querySelector('.cam')) { setTimeout(() => takeUpdate(w), 1000); return; }
+  state.updateFound = true;
+  showUpdating();
+  if (w.state === 'installed') { applyUpdate(w); return; }
+  w.addEventListener('statechange', () => {
+    if (w.state === 'installed') applyUpdate(w);
+    else if (w.state === 'redundant' && !state.applyingUpdate) { state.updateFound = false; hideUpdating(); }
+  });
+  // Notbremse: lädt das Update nicht, nach 90 s ohne Update weiterarbeiten
+  setTimeout(() => { if (!state.applyingUpdate) { state.updateFound = false; hideUpdating(); } }, 90000);
 }
 
 function registerSW() {
   if (!('serviceWorker' in navigator)) return;
   navigator.serviceWorker.register('./sw.js').then((reg) => {
     state.swReg = reg;
-    const offer = (w) => {
-      if (w && navigator.serviceWorker.controller) {
-        state.updateWaiting = w;
-        maybeApplyUpdate();
-        if (state.applyingUpdate) return;
-        if (!state.updateTimer) state.updateTimer = setInterval(maybeApplyUpdate, 3000);
-      }
-    };
-    if (reg.waiting) offer(reg.waiting);
-    reg.addEventListener('updatefound', () => {
-      const nw = reg.installing;
-      nw?.addEventListener('statechange', () => { if (nw.state === 'installed') offer(nw); });
-    });
+    if (reg.waiting) takeUpdate(reg.waiting);
+    else if (reg.installing) takeUpdate(reg.installing);
+    reg.addEventListener('updatefound', () => takeUpdate(reg.installing));
+    reg.update().catch(() => {}); // gleich beim Start nach einer neuen Version sehen
   }).catch((e) => console.warn('Service Worker:', e));
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (state.applyingUpdate) location.reload();
@@ -315,8 +317,6 @@ async function requestPersistence() {
 }
 
 function bindEvents() {
-  const touched = () => { state.lastInput = Date.now(); };
-  for (const ev of ['pointerdown', 'keydown', 'scroll', 'touchmove']) window.addEventListener(ev, touched, { passive: true, capture: true });
   document.addEventListener('click', async (e) => {
     const el = e.target.closest('[data-action]');
     if (!el) return;
@@ -365,7 +365,8 @@ async function render({ keepScroll = true } = {}) {
 
 actions.tab = (el) => {
   const t = el.dataset.tab;
-  if (t === state.tab) { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+  if (t === state.tab && !(t === 'einstellungen' && state.devMenu)) { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+  state.devMenu = false; // Tab-Leiste führt immer zur Hauptseite
   state.tab = t;
   render({ keepScroll: false });
 };
@@ -458,20 +459,26 @@ VIEWS.heute = async () => {
       h += `<p class="hint">Noch keine Produkte angelegt.</p>
         <button class="btn primary block" data-action="tab" data-tab="produkte">Produkt anlegen</button>`;
     } else {
-      if (!applied.length && prev) {
+      if (!applied.length && !session.water && prev) {
         const names = prev.products.map((e) => prodById.get(e.id)?.name).filter(Boolean).join(', ');
         const label = prev.date === addDays(date, -1) ? 'Wie gestern' : `Wie am ${fmtDayShort(prev.date)}`;
         h += `<button class="btn block" data-action="prod-same" data-from="${prev.id}" style="margin-bottom:12px">
           ↺ ${label}<span class="muted small" style="font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:55%">${esc(names)}</span></button>`;
       }
-      const shown = [...active];
-      for (const e of applied) if (!shown.some((p) => p.id === e.id) && prodById.has(e.id)) shown.push(prodById.get(e.id));
-      h += `<div class="chips">${shown.map((p) => {
+      // 3.9: „Nur mit Wasser gewaschen“ (statt Waschgel) – zählt in der Auswertung als Reinigung ohne Produkt
+      if (settings.inputs.wasser !== false) {
+        h += `<button class="prod-row water ${session.water ? 'on' : ''}" data-action="water-toggle" style="margin-bottom:8px">
+          <span class="num">${session.water ? '✓' : ''}</span><span class="nm">Nur mit Wasser gewaschen</span></button>`;
+      }
+      // 3.8: untereinander, gleich breit; ausgewählte oben in der Reihenfolge des Antippens
+      const shown = applied.map((e) => prodById.get(e.id)).filter(Boolean);
+      for (const p of active) if (!order.has(p.id)) shown.push(p);
+      h += `<div class="prod-rows">${shown.map((p) => {
         const n = order.get(p.id);
-        return `<button class="chip ${n ? 'on' : ''}" data-action="prod-toggle" data-id="${p.id}">
-          ${n ? `<span class="num">${n}</span>` : ''}${p.favorite ? '<span class="star">★</span>' : ''}${esc(p.name)}</button>`;
+        return `<button class="prod-row ${n ? 'on' : ''}" data-action="prod-toggle" data-id="${p.id}">
+          <span class="num">${n || ''}</span><span class="nm">${esc(p.name)}</span>${p.favorite ? '<span class="star">★</span>' : ''}</button>`;
       }).join('')}</div>`;
-      if (applied.length) h += `<div style="margin-top:10px"><button class="linkbtn" data-action="prod-reset">Auswahl leeren</button></div>`;
+      if (applied.length || session.water) h += `<div style="margin-top:10px"><button class="linkbtn" data-action="prod-reset">Auswahl leeren</button></div>`;
     }
     h += `</section>`;
   }
@@ -626,7 +633,23 @@ actions['prod-toggle'] = async (el) => {
   const id = el.dataset.id;
   const i = s.products.findIndex((e) => e.id === id);
   if (i >= 0) s.products.splice(i, 1);
-  else s.products.push({ id, at: Date.now() });
+  else {
+    s.products.push({ id, at: Date.now() });
+    // Waschgel gewählt → nicht „nur Wasser“
+    const p = await db.get('products', id);
+    if (p?.type === 'Reinigung') s.water = false;
+  }
+  await saveSession(s);
+  render();
+};
+actions['water-toggle'] = async () => {
+  const s = await getSession(state.date, state.slot);
+  s.water = !s.water;
+  if (s.water) {
+    // nur Wasser → gewählte Reinigungsprodukte abwählen
+    const prods = new Map((await db.getAll('products')).map((p) => [p.id, p]));
+    s.products = s.products.filter((e) => prods.get(e.id)?.type !== 'Reinigung');
+  }
   await saveSession(s);
   render();
 };
@@ -636,12 +659,14 @@ actions['prod-same'] = async (el) => {
   const s = await getSession(state.date, state.slot);
   const now = Date.now();
   s.products = from.products.map((e, i) => ({ id: e.id, at: now + i }));
+  s.water = !!from.water;
   await saveSession(s);
   render();
 };
 actions['prod-reset'] = async () => {
   const s = await getSession(state.date, state.slot);
   s.products = [];
+  s.water = false;
   await saveSession(s);
   render();
 };
@@ -1280,6 +1305,65 @@ async function openMapViewer(startSid) {
 // ---------------------------------------------------------------------------
 // AUSWERTUNG (Version 2)
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// 3.9: Einflussfaktoren auf neue Pickel
+// ---------------------------------------------------------------------------
+const INF_WIN = {
+  tag: {
+    rasur: { morgen: 'An Rasurtagen → bis abends', later: 'Rasur in den 1½ Tagen davor' },
+    sport: { abend: 'Sport am Tag → über Nacht', later: 'Sport in den 1½ Tagen davor' },
+    zucker: { abend: 'Viel statt wenig Zucker → über Nacht', later: 'Viel Zucker in den 1½ Tagen davor' },
+  },
+  pflege: { morgen: 'Morgens benutzt → bis abends', abend: 'Abends benutzt → über Nacht', later: 'In den 1½ Tagen davor benutzt' },
+};
+function infPct(r) { return r >= 1 ? `${Math.round((r - 1) * 100)} % mehr` : `${Math.round((1 - r) * 100)} % weniger`; }
+function infSigned(r) { return r >= 1 ? `+${Math.round((r - 1) * 100)} %` : `−${Math.round((1 - r) * 100)} %`; }
+function infLine(label, x) {
+  if (!x) return '';
+  const sig = x.verdict === 'mehr' || x.verdict === 'weniger';
+  const txt = sig ? `${infPct(x.rr)} neue Pickel` : x.verdict === 'kaum' ? 'kein Einfluss erkennbar' : 'noch kein deutlicher Unterschied';
+  return `<div class="infl ${sig ? `sig ${x.verdict}` : ''}"><span>${esc(label)}</span><b>${txt}</b></div>
+    <div class="reason">wahrscheinlich ${infSigned(x.lo)} bis ${infSigned(x.hi)}</div>`;
+}
+async function influenceHtml(rep, photos, products) {
+  const { influenceReport, MIN_INTERVALS } = await import('./influence.js');
+  const kn = await import('./knowledge.js');
+  const L = rep.lists;
+  const suggestions = await db.getAll('suggestions');
+  const inf = influenceReport({ sessions: L.sessions, days: L.days, photos, pimples: L.pimples, suggestions, products, maps: L.maps, settings: state.settings });
+  let h = `<section class="card"><div class="card-head"><div class="card-title">Was mit neuen Pickeln zusammenhängt</div>
+    <div class="card-sub">${inf.nIntervals} Zeiträume${inf.span ? ` · ${inf.span} Tage` : ''}</div></div>`;
+  if (inf.status === 'wenig') {
+    h += `<p class="hint">Noch zu wenig Daten: ${inf.nIntervals} von ${MIN_INTERVALS} Zeiträumen. Ein Zeitraum reicht von einer Fotoserie bis zur nächsten (höchstens 2 Tage Abstand).</p>`;
+  } else {
+    const firstUseMap = kn.firstUse(L.sessions);
+    const lastDate = L.maps.map((m) => m.date).sort().at(-1);
+    for (const r of inf.rows) {
+      const win = r.kind === 'tag' ? INF_WIN.tag[r.id] : INF_WIN.pflege;
+      const label = r.kind === 'reinigung' ? `${r.label} (statt nur Wasser)` : r.label;
+      const allKaum = [r.morgen, r.abend, r.later].filter(Boolean).every((x) => x.verdict === 'kaum');
+      const badge = r.status ? statusBadge(r.status) : `<span class="muted small">${allKaum ? 'kein Einfluss erkennbar' : 'noch offen'}</span>`;
+      h += `<div class="res-row"><div class="res-main"><span>${esc(label)}</span>${badge}</div>
+        ${infLine(win.morgen, r.morgen)}${infLine(win.abend, r.abend)}${infLine(win.later, r.later)}`;
+      const notes = [];
+      if (r.together) notes.push('fast immer zusammen benutzt – einzeln nicht trennbar');
+      const retinoid = r.product?.ingredients?.some((i) => activeGroup(i.name) === 'Retinoid');
+      const first = r.product && firstUseMap.get(r.product.id);
+      if (retinoid && first && lastDate && dayDiff(first, lastDate) <= 42 && [r.morgen, r.abend, r.later].some((x) => x?.verdict === 'mehr')) {
+        notes.push(`Retinoid seit ${dayDiff(first, lastDate)} Tagen – mehr Pickel in den ersten Wochen sind bekannt (Anfangsphase, <a href="${kn.SOURCES.purging.url}" target="_blank" rel="noopener">Quelle</a>)`);
+      }
+      notes.push(`${r.kind === 'tag' ? 'vorgekommen' : 'benutzt'} in ${r.nExp} Zeitabschnitten, ohne in ${r.nNot}`);
+      h += `<div class="reason">${notes.join(' · ')}</div></div>`;
+    }
+    if (inf.skipped.length) {
+      h += `<div class="res-row"><div class="res-main"><span>Noch nicht auswertbar</span></div>
+        <div class="reason">${inf.skipped.map((x) => `${esc(x.kind === 'reinigung' ? `${x.label} (statt nur Wasser)` : x.label)}: ${esc(x.why)}`).join('<br>')}</div></div>`;
+    }
+  }
+  h += `<p class="hint small" style="margin-top:8px">Gezählt werden die bei jeder Fotoserie neu markierten Pickel, getrennt nach Tag (morgens bis abends) und Nacht. Fehlt eine Fotoserie, zählt der nächste Zeitraum entsprechend länger. Nicht eingetragene Pflege oder Tageswerte gelten als unbekannt, nicht als „nichts“. Alle Faktoren werden gemeinsam betrachtet; was fast immer zusammen vorkommt, lässt sich nicht trennen. Ein allgemeiner Trend über die Wochen wird herausgerechnet. <strong>Tendenz</strong> = erster Hinweis, <strong>belastbar</strong> = mind. 8 Zeitabschnitte mit und ohne über 4 Wochen. Zusammenhänge sind keine Beweise.</p></section>`;
+  return h;
+}
+
 function statusBadge(st) {
   return `<span class="status ${st === 'belastbar' ? 'firm' : 'trend'}">${st === 'belastbar' ? 'belastbar' : 'Tendenz'}</span>`;
 }
@@ -1368,26 +1452,16 @@ VIEWS.auswertung = async () => {
     </section>`;
   }
 
-  // Pickel nach starken Wirkstoffen
+  // 3.9: Einflussfaktoren auf neue Pickel (alle Faktoren gemeinsam, morgens/abends getrennt)
+  h += await influenceHtml(rep, photos, products);
+
+  // Tage mit deutlich mehr neuen Pickeln (Schub) mit Einordnung
   const S = rep.strong;
-  h += `<section class="card"><div class="card-head"><div class="card-title">Pickel nach Reizung</div><div class="card-sub">starke Wirkstoffe, Rasur</div></div>`;
-  if (!S.rows.length) {
-    h += `<p class="hint">Noch keine Rasur und kein Produkt mit Retinoid, Salicylsäure, Fruchtsäure oder Benzoylperoxid eingetragen. Sobald es das gibt, vergleicht die App die neuen Pickel in den 2 Tagen danach mit Tagen ganz ohne solche Reize.</p>`;
-  } else {
-    h += S.rows.map((r) => {
-      const head = `<div class="res-main"><span>${esc(r.label)}</span>${r.status === 'wenig' ? '<span class="muted">noch zu wenig Daten</span>' : statusBadge(r.status)}</div>`;
-      const prods = r.products.length ? ` · ${esc(r.products.join(', '))}` : '';
-      if (r.status === 'wenig') return `<div class="res-row">${head}<div class="reason">${r.nExp} Fototag${r.nExp === 1 ? '' : 'e'} danach, ${r.nNone} ganz ohne Reiz (nötig: 3 und 5)${prods}</div></div>`;
-      const verdict = r.verdict === 'mehr' ? 'Danach mehr neue Pickel:' : r.verdict === 'weniger' ? 'Danach weniger neue Pickel:' : 'Noch nicht eindeutig:';
-      return `<div class="res-row">${head}<div>${verdict} ${fmtNum(r.meanExp)} statt ${fmtNum(r.meanNone)} neue Pickel pro Tag</div>
-        <div class="reason">Unterschied wahrscheinlich ${r.lo >= 0 ? '+' : ''}${fmtNum(r.lo)} bis ${r.hi >= 0 ? '+' : ''}${fmtNum(r.hi)} pro Tag · ${r.nExp} Tag${r.nExp === 1 ? '' : 'e'} danach, ${r.nNone} ganz ohne Reiz${prods}</div></div>`;
-    }).join('');
-  }
   if (S.flares.length) {
-    h += `<div class="res-row"><div class="res-main"><span>Tage mit deutlich mehr neuen Pickeln</span><span>${S.flares.length}</span></div><div class="reason">letzte 4 Wochen</div></div>`;
+    h += `<section class="card"><div class="card-head"><div class="card-title">Tage mit deutlich mehr neuen Pickeln</div><div class="card-sub">letzte 4 Wochen</div></div>`;
     h += S.flares.map((ev) => `<div class="res-row"><div class="res-main"><span>${esc(fmtDayShort(ev.date))}</span></div><div class="small">${flareHtml(ev)}</div></div>`).join('');
+    h += `<p class="hint small" style="margin-top:8px">Zeigt die Haut an solchen Tagen Zeichen von Reizung (Rötung über dem Grundton, Brennen, Spannen, Trockenheit oder Pickel an ungewohnten Stellen), werden die Pickel der Reizung zugeordnet und nicht der übrigen Pflege.</p></section>`;
   }
-  h += `<p class="hint small" style="margin-top:8px">Zeigt die Haut an solchen Tagen Zeichen von Reizung (Rötung über dem Grundton, Brennen, Spannen, Trockenheit oder Pickel an ungewohnten Stellen), ordnet die App die Pickel der Reizung zu und nicht der übrigen Pflege. Gezählt werden neu markierte Pickel – bis zur automatischen Erkennung nur so genau wie dein Markieren.</p></section>`;
 
   // Pickelmale
   h += `<section class="card"><div class="card-head"><div class="card-title">Pickelmale</div><div class="card-sub">gemessen auf Morgenkarten</div></div>
@@ -1586,7 +1660,7 @@ function openProductEditor(prod, { notice = null } = {}) {
       <label class="switch"><input type="checkbox" name="favorite" ${p.favorite ? 'checked' : ''}><span class="track"></span></label></div>
     ${p.source ? `<p class="small muted">Quelle: ${esc(p.source)}</p>` : ''}
     <button class="btn block" data-pe="share" style="margin-top:14px">Für gemeinsame Liste kopieren</button>
-    <p class="small muted" style="margin:6px 0 0">Kopiert Name, Marke, Barcode, Produktart und Inhaltsstoffe als Text – zum Schicken an Claude, damit das Produkt in die gemeinsame Liste kommt.</p>
+    <p class="small muted" style="margin:6px 0 0">Kopiert Name, Marke, Barcode, Produktart und Inhaltsstoffe als Text – zum Einreichen für die gemeinsame Produktliste.</p>
     ${!isNew ? `<button class="btn ghost block" data-pe="delete" style="color:var(--warm);margin-top:18px">Produkt löschen</button>` : ''}
   `, { full: true, onClose: () => { draftHook = null; clearTimeout(draftTimer); lsSet(DRAFT_KEY, null); } });
 
@@ -1684,7 +1758,7 @@ function openProductEditor(prod, { notice = null } = {}) {
       const f = fields();
       if (!f.name.trim()) { toast('Bitte zuerst einen Namen eintragen'); return; }
       await copyText(sharedText([{ ...f, name: f.name.trim(), brand: f.brand.trim(), barcode: f.barcode.replace(/\s/g, ''), source: p.source }], APP_VERSION),
-        { done: 'Kopiert – jetzt in den Chat einfügen', title: 'Für gemeinsame Liste' });
+        { done: 'Kopiert', title: 'Für gemeinsame Liste' });
       return;
     }
     if (act === 'cancel') closeSheet();
@@ -1852,8 +1926,9 @@ const sw = (change, key, checked, label, sub = '') => `<div class="switch-row">
   <label class="switch"><input type="checkbox" data-change="${change}" data-key="${key}" ${checked ? 'checked' : ''}><span class="track"></span></label></div>`;
 
 VIEWS.einstellungen = async () => {
+  if (state.devMenu) return devMenuHtml();
   const s = state.settings;
-  const [lastBackup, modelInfo, photoCount] = await Promise.all([db.kvGet('lastBackupAt'), db.kvGet('modelInfo'), db.count('photos')]);
+  const [lastBackup, photoCount] = await Promise.all([db.kvGet('lastBackupAt'), db.count('photos')]);
   let est = null;
   try { est = await navigator.storage?.estimate?.(); } catch {}
   try { state.persisted = await navigator.storage?.persisted?.(); } catch {}
@@ -1865,14 +1940,11 @@ VIEWS.einstellungen = async () => {
     ${ANGLE_ORDER.map((a) => sw('angle', a, s.angles[a], ANGLE_LABELS[a],
       { vorne: 'gerade in die Kamera', links: 'linke Gesichtsseite', rechts: 'rechte Gesichtsseite', unten: 'Kinn leicht angehoben', oben: 'Kinn leicht gesenkt' }[a])).join('')}
     ${sw('opt', 'autoShutter', s.autoShutter, 'Automatisch auslösen', 'sobald Winkel, Abstand und Licht passen')}
-    ${sw('opt', 'showMetrics', s.showMetrics, 'Messwerte bei der Aufnahme zeigen', 'hilft beim Testen und für Rückmeldungen')}
     <div class="field-row"><div class="label">Abstand</div><div class="seg">${Object.entries(DISTANCE_OPTIONS).map(([k, o]) =>
       `<button data-action="set-distance" data-v="${k}" class="${s.distance === k ? 'on' : ''}">${o.label}</button>`).join('')}</div></div>
     <div class="field-row"><div class="label">Kamera</div><div class="seg">${Object.entries(CAMERA_OPTIONS).map(([k, o]) =>
       `<button data-action="set-camera" data-v="${k}" class="${s.camera === k ? 'on' : ''}">${o.label}</button>`).join('')}</div></div>
-    <p class="small muted" style="margin:6px 0 0">Hinten: schärfere Fotos mit Autofokus. Du hältst das Handy mit der Rückseite zum Gesicht, die App löst selbst aus – auf den Bildschirm schaust du erst am Ende. Umschalten geht auch bei der Aufnahme oben rechts.</p>
-    <button class="btn block" style="margin-top:12px" data-action="camtest">Kamera testen</button>
-    <p class="small muted" style="margin:6px 0 0">Prüft, welche Fotogröße das iPhone liefert. Macht mit beiden Kameras ein paar Testfotos (ca. 1 Minute); sie werden nicht gespeichert.</p>
+    <p class="small muted" style="margin:6px 0 0">Hinten: schärfere Fotos mit Autofokus. Das Handy mit der Rückseite zum Gesicht halten, die App löst selbst aus. Umschalten geht auch bei der Aufnahme oben rechts.</p>
   </section>`;
 
   const detMod = await import('./detect.js');
@@ -1904,11 +1976,11 @@ VIEWS.einstellungen = async () => {
   const fresh = [];
   for (const p of own) if (!sh.sameAsShared(p, await sh.sharedMatch(p))) fresh.push(p);
   h += `<section class="card"><div class="card-head"><div class="card-title">Gemeinsame Produktliste</div><div class="card-sub">${sharedList.length} Produkte</div></div>
-    <p class="small muted" style="margin:0 0 10px">Beim Scannen und in der Namenssuche schaut die App zuerst in dieser Liste. Neue Produkte kommen hinein, wenn du sie kopierst und mir in den Chat schickst – sobald ich sie eingetragen habe, findet die App sie.</p>
+    <p class="small muted" style="margin:0 0 10px">Beim Scannen und in der Namenssuche wird zuerst diese Liste durchsucht. Eigene Produkte lassen sich hier kopieren und für die Liste einreichen; nach dem Eintragen findet die App sie ohne Update.</p>
     ${fresh.length
       ? `<button class="btn block" data-action="shared-copy">${fresh.length === 1 ? '1 eigenes Produkt kopieren' : `${fresh.length} eigene Produkte kopieren`}</button>
          <p class="small muted" style="margin:6px 0 0">Nur Produkte, die noch nicht genauso in der Liste stehen. Kopiert werden Name, Marke, Barcode, Produktart und Inhaltsstoffe – keine Fotos, kein Logbuch.</p>`
-      : `<p class="hint" style="margin:0">${own.length ? 'Alle deine Produkte stehen schon genauso in der Liste.' : 'Noch keine eigenen Produkte.'}</p>`}
+      : `<p class="hint" style="margin:0">${own.length ? 'Alle eigenen Produkte stehen bereits so in der Liste.' : 'Noch keine eigenen Produkte.'}</p>`}
   </section>`;
 
   h += `<section class="card"><div class="card-head"><div class="card-title">Speicher</div></div>
@@ -1922,28 +1994,49 @@ VIEWS.einstellungen = async () => {
   </section>`;
 
   h += `<section class="card"><div class="card-head"><div class="card-title">App</div></div>
+    <dl class="kv"><dt>Version</dt><dd>${APP_VERSION}</dd></dl>
+    <p class="small muted" style="margin:10px 0 0">Neue Versionen werden beim Start automatisch geladen.</p>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px"><button class="btn small" data-action="check-update">Nach Update suchen</button><button class="btn small" data-action="show-changes">Neuerungen</button></div>
+  </section>
+  <div style="text-align:center;margin:6px 0 24px"><button class="linkbtn small muted" data-action="dev-open">Entwicklermenü</button></div>`;
+  return h;
+};
+
+// ---------------------------------------------------------------------------
+// 3.9: Entwicklermenü – Testen, Protokoll, technische Angaben
+// ---------------------------------------------------------------------------
+async function devMenuHtml() {
+  const s = state.settings;
+  const modelInfo = await db.kvGet('modelInfo');
+  let h = `<button class="linkbtn" data-action="dev-close" style="margin:4px 0 8px">‹ Einstellungen</button>
+    <h1 class="page-title">Entwicklermenü</h1>`;
+  h += `<section class="card"><div class="card-head"><div class="card-title">Aufnahme</div></div>
+    ${sw('opt', 'showMetrics', s.showMetrics, 'Messwerte bei der Aufnahme zeigen', 'Abstand, Winkel, Licht, Schärfe, Kamera')}
+    <button class="btn block" style="margin-top:12px" data-action="camtest">Kamera testen</button>
+    <p class="small muted" style="margin:6px 0 0">Prüft, welche Fotogröße das iPhone liefert. Macht mit beiden Kameras ein paar Testfotos (ca. 1 Minute); sie werden nicht gespeichert.</p>
+  </section>`;
+  h += `<section class="card"><div class="card-head"><div class="card-title">Technik</div></div>
     <dl class="kv">
       <dt>Version</dt><dd>${APP_VERSION}</dd>
       <dt>Modus</dt><dd>${isStandalone() ? 'App (Home-Bildschirm)' : 'Browser'}</dd>
       <dt>Gesichtsmodell</dt><dd>${modelInfo?.error ? `Fehler: ${esc(modelInfo.error)}` : modelInfo?.source ? `${esc(modelInfo.source)}${modelInfo.delegate ? `, ${modelInfo.delegate}` : ''}` : 'noch nicht geladen'}</dd>
       <dt>Foto-Aufnahme</dt><dd>${typeof ImageCapture !== 'undefined' ? 'Kamerafoto (ImageCapture)' : 'Videobild (ImageCapture fehlt)'}</dd>
     </dl>
-    <p class="small muted" style="margin:10px 0 0">Updates lädt die App von selbst und übernimmt sie, sobald nichts offen ist.</p>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px"><button class="btn small" data-action="check-update">Nach Update suchen</button><button class="btn small" data-action="show-changes">Neuerungen</button></div>
-    <button class="btn block small" style="margin-top:8px" data-action="maps-rebuild">Gesichtskarten neu berechnen</button>
+    <button class="btn block small" style="margin-top:10px" data-action="maps-rebuild">Gesichtskarten neu berechnen</button>
   </section>`;
 
   const dg = await import('./diag.js');
   const log = (await dg.entries()).slice().reverse();
   const KIND = { kamera: 'Kamera', foto: 'Foto', karte: 'Karte', erkennung: 'Erkennung' };
   h += `<section class="card"><div class="card-head"><div class="card-title">Protokoll</div><div class="card-sub">${log.length} Einträge</div></div>
-    <p class="small muted" style="margin:0 0 8px">Was bei Fotos und Gesichtskarten passiert ist, mit Fehlern. Bleibt auf dem iPhone. Bei Problemen „Kopieren“ und mir in den Chat einfügen.</p>
+    <p class="small muted" style="margin:0 0 8px">Was bei Fotos und Gesichtskarten passiert ist, mit Fehlern. Bleibt auf dem Gerät. Bei Problemen kopieren und zusammen mit der Fehlerbeschreibung weitergeben.</p>
     ${log.length ? `<div class="diaglog">${log.slice(0, 40).map((e) => `<div><span class="t">${esc(fmtDayShort(new Date(e.t).toISOString().slice(0, 10)))} ${fmtTime(e.t)}</span> <b>${esc(KIND[e.kind] || e.kind)}</b> ${esc(e.msg)}</div>`).join('')}</div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px"><button class="btn small" data-action="diag-copy">Kopieren</button><button class="btn small" data-action="diag-clear">Leeren</button></div>` : '<p class="hint">Noch keine Einträge.</p>'}
   </section>`;
-
   return h;
-};
+}
+actions['dev-open'] = () => { state.devMenu = true; render({ keepScroll: false }); };
+actions['dev-close'] = () => { state.devMenu = false; render({ keepScroll: false }); };
 
 actions['diag-copy'] = async () => {
   const dg = await import('./diag.js');
@@ -1959,7 +2052,7 @@ actions['shared-copy'] = async () => {
     if (!sh.sameAsShared(p, await sh.sharedMatch(p))) fresh.push(p);
   }
   if (!fresh.length) { toast('Nichts Neues zum Kopieren'); return; }
-  await copyText(sh.sharedText(fresh, APP_VERSION), { done: `${fresh.length} Produkt${fresh.length > 1 ? 'e' : ''} kopiert – jetzt in den Chat einfügen`, title: 'Für gemeinsame Liste' });
+  await copyText(sh.sharedText(fresh, APP_VERSION), { done: `${fresh.length} Produkt${fresh.length > 1 ? 'e' : ''} kopiert`, title: 'Für gemeinsame Liste' });
 };
 actions['diag-clear'] = async () => {
   const dg = await import('./diag.js');
@@ -1992,7 +2085,7 @@ actions['check-update'] = async () => {
   if (!state.swReg) { toast('Updates nur in der installierten App'); return; }
   toast('Suche nach Updates …');
   try { await state.swReg.update(); } catch {}
-  setTimeout(() => toast(state.updateWaiting ? 'Update gefunden – wird übernommen, sobald nichts offen ist' : 'Kein Update gefunden', 3500), 4000);
+  setTimeout(() => { if (!state.updateFound) toast('Kein Update gefunden'); }, 4000);
 };
 
 actions['maps-rebuild'] = async () => {

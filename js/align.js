@@ -7,6 +7,8 @@
 // Geringe Übereinstimmung, wenig Struktur oder Ausreißer zählen nicht; ohne klare Verbesserung
 // bleibt die Karte unverändert.
 
+import { makeYielder } from './util.js';
+
 const L = 512;            // Arbeitsauflösung
 const G = 32;             // Gitter des Verschiebungsfelds (32 × 32)
 const STEP = L / G;       // 16 px
@@ -181,9 +183,15 @@ function affAt(A, x, y) {
 // 1) grob (256): Blockvergleich ±8 → robuste affine Abbildung (ganzes Gesicht verschoben,
 //    größer/kleiner, gedreht); 2) fein (512): je Block ±3 um die affine Vorhersage → örtliche
 //    Abweichungen, geglättet und auf ±8 px (512) begrenzt.
-export function alignToRef(img, refImg, mask) {
+export async function alignToRef(img, refImg, mask) {
   const t0 = performance.now();
-  const R2f = features(refImg, mask), N2f = features(img, mask);
+  // 3.8: in Stücken rechnen, damit die App dazwischen reagiert
+  const Y = makeYielder();
+  const tick = async () => { if (Y.due()) await Y.pause(); };
+  const R2f = features(refImg, mask);
+  await tick();
+  const N2f = features(img, mask);
+  await tick();
   const R1f = half(R2f, L), N1f = half(N2f, L);
   const res = { field: null, before: 0, after: 0, used: false, blocks: 0, mean: 0, ms: 0 };
   const centers = [];
@@ -194,6 +202,7 @@ export function alignToRef(img, refImg, mask) {
   // 1) grob
   const coarse = [];
   for (const [i, j, cx, cy] of centers) {
+    await tick();
     const a = search(R1f, N1f, L / 2, cx / 2, cy / 2, R1, 0, 0, S1);
     if (a.v < MIN_NCC || a.std < 1 || a.v - a.mean < 0.12) continue;
     coarse.push({ i, j, x: cx, y: cy, dx: a.dx * 2, dy: a.dy * 2, w: (a.v - 0.3) * Math.min(a.std, 8) });
@@ -204,6 +213,7 @@ export function alignToRef(img, refImg, mask) {
   // 2) fein um die affine Vorhersage
   const vec = [];
   for (const [i, j, cx, cy] of centers) {
+    await tick();
     const [px, py] = affAt(aff.a, cx, cy);
     const b = search(R2f, N2f, L, cx, cy, R2, Math.round(px), Math.round(py), S2 + 1);
     if (b.v < MIN_NCC || b.std < 1.2 || b.v - b.mean < 0.1) continue;
@@ -238,7 +248,9 @@ export function alignToRef(img, refImg, mask) {
     if (t > MAXD) { dx *= MAXD / t; dy *= MAXD / t; }
     F.dx[j * G + i] = dx; F.dy[j * G + i] = dy;
   }
+  await tick();
   res.before = globalNcc(R2f, N2f);
+  await tick();
   res.after = globalNcc(R2f, warpFeat(N2f, F));
   res.used = res.after > res.before + 0.005;
   let ms = 0;
@@ -276,12 +288,14 @@ export function toRefFrame(field, u, v) {
 }
 
 // Karte verschieben: A(x) = N(x + D(x)), bilinear; an nicht abgedeckten Stellen nächster Nachbar
-export function warpMap(img, field, mask) {
+export async function warpMap(img, field, mask) {
+  const Y = makeYielder();
   const M = img.width, src = img.data, out = new ImageData(M, M), o = out.data;
   const n = field.n || G, k = M / n;
   const DX = Float32Array.from(field.dx, (x) => x * M), DY = Float32Array.from(field.dy, (x) => x * M);
   const covered = (p) => mask[p] !== -2 && src[4 * p] + src[4 * p + 1] + src[4 * p + 2] > 45;
   for (let y = 0; y < M; y++) {
+    if ((y & 63) === 0 && Y.due()) await Y.pause();
     const gy = Math.max(0, Math.min(n - 1, (y + 0.5) / k - 0.5));
     const y0 = Math.floor(gy), y1 = Math.min(n - 1, y0 + 1), ty = gy - y0;
     for (let x = 0; x < M; x++) {

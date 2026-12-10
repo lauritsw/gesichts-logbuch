@@ -11,5 +11,5 @@ stehen unter der Database Contents License. Diese abgeleitete Liste steht ebenfa
 `produkte.json` – **gemeinsame Produktliste** (selbst eingetragene Produkte mit Barcode und
 Inhaltsstoffen, 3.6). Die App sucht beim Scannen zuerst hier und zeigt die Einträge auch in der
 Namenssuche. Neue Einträge entstehen über „Für gemeinsame Liste kopieren“ in der App.
-Felder: `name`, `marke`, `barcode`, `art` (Reinigung, Serum, Creme, Sonnenschutz, Sonstiges),
+Felder: `name`, `marke`, `barcode`, `art` (Reinigung, Toner, Serum, Creme, Sonnenschutz, Sonstiges),
 `inhaltsstoffe`, optional `groesse`, `konzentrationen` (Stoffname → Prozent), `quelle`.

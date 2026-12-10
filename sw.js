@@ -2,7 +2,7 @@
 // Bei jedem Update VERSION erhöhen (gleich wie in js/version.js).
 // Fotos und Einträge liegen in IndexedDB und werden hier nie angefasst.
 
-const VERSION = '3.7.1';
+const VERSION = '3.9.0';
 const CACHE = `gl-app-${VERSION}`;
 const ORT_CACHE = 'gl-ort-1.31.1';
 const OCR_CACHE = 'gl-ocr-7.0.0';
@@ -40,6 +40,7 @@ const ASSETS = [
   './js/textscan.js',
   './js/prodsearch.js',
   './js/shared.js',
+  './js/influence.js',
   './vendor/mediapipe/vision_bundle.js',
   './vendor/mediapipe/wasm/vision_wasm_internal.js',
   './vendor/mediapipe/wasm/vision_wasm_internal.wasm',
@@ -53,8 +54,8 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE).then((cache) => cache.addAll(ASSETS.map((u) => new Request(u, { cache: 'reload' }))))
   );
-  // Kein skipWaiting hier: Die App übernimmt das Update selbst, sobald nichts offen ist (3.6),
-  // und lädt dann neu – so laufen nie alte Seite und neue Dateien gemischt.
+  // Kein skipWaiting hier: Die App übernimmt das Update selbst (3.8: sofort, mit „Update wird
+  // geladen …“) und lädt dann neu – so laufen nie alte Seite und neue Dateien gemischt.
 });
 
 self.addEventListener('message', (event) => {

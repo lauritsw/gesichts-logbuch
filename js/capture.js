@@ -282,6 +282,7 @@ export function openCapture(opts) {
 
 async function runCapture(opts, resolve) {
   const { settings, pitchRef, hint } = opts;
+  const openedAt = Date.now();
   const all = [...opts.angles];
   const queue = [...opts.angles];
   const doneList = [];
@@ -430,6 +431,14 @@ async function runCapture(opts, resolve) {
       if (secs >= 8) noteStuck(info, `Aufnahme nach ${secs} s während des Fotos ${result === 'hidden' ? 'verlassen' : 'geschlossen'}`);
       else diag.log('foto', `Aufnahme während des Fotos ${result === 'hidden' ? 'verlassen' : 'geschlossen'} (${info.angle}, Schritt „${STEP_LABEL[info.step] || info.step}“, ${secs} s)`);
     }
+    else if (queue.length && result !== 'done') {
+      // 3.8: Aufnahme ohne fertige Serie beendet → was war zu sehen? (z. B. Kamera hängt vor dem Foto)
+      const now = performance.now();
+      const ago = (t) => (t ? `${String(Math.round((now - t) / 100) / 10).replace('.', ',')} s` : 'nie');
+      diag.log('kamera', `Aufnahme nach ${Math.round((Date.now() - openedAt) / 1000)} s ${result === 'hidden' ? 'verlassen' : 'geschlossen'}, `
+        + `${doneList.length} von ${all.length} Fotos – zuletzt „${elText.textContent || '–'}“, Kamerabild vor ${ago(lastFrameAt)}, `
+        + `Gesicht erkannt vor ${ago(lastPoseAt)}, Erkennung ${landmarker ? 'bereit' : 'nicht geladen'}${busy ? ', beschäftigt' : ''}`);
+    }
     running = false;
     cancelAnimationFrame(raf);
     document.removeEventListener('visibilitychange', onVis);
@@ -498,6 +507,7 @@ async function runCapture(opts, resolve) {
       } catch (e) { console.warn('Fotogrößen', e); }
     }
     await bigReady;
+    if (!running) { starting = false; return false; } // inzwischen geschlossen
     {
       const ts = track.getSettings?.() || {}, tc = track.getCapabilities?.() || {};
       const r2 = (v) => Math.round(v * 100) / 100;
@@ -1051,6 +1061,7 @@ async function runCapture(opts, resolve) {
       busy = false;
       return;
     }
+    if (!running) { endShot(); return; } // Aufnahme wurde inzwischen geschlossen – Foto verwerfen
     const secs = shotInfo ? Math.round((Date.now() - shotInfo.t0) / 100) / 10 : null;
     diag.log('foto', `${angle} ${rear() ? 'Rückkamera' : 'Frontkamera'}${manual ? ', von Hand' : ''}: ${meta.method} ${meta.photoW}×${meta.photoH}, Gesicht ${meta.faceFrom || 'nicht gefunden'}, Schärfe ${Math.round(meta.sharpness)}${meta.retried ? ', 2. Versuch' : ''}${secs != null ? `, ${String(secs).replace('.', ',')} s` : ''}`);
     if (!running) { endShot(); return; }
