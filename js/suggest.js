@@ -57,6 +57,45 @@ function iou(a, b) {
 
 const near = (a, b, r) => Math.hypot(a.u - b.u, a.v - b.v) < r;
 
+// 3.9.1: Feinsuche in Ausschnitten. Das Modell rechnet mit 640 × 640 – auf dem ganzen Gesichtsfoto sind
+// kleine Pickel dann nur wenige Pixel groß. Zusätzlich zum ganzen Foto werden 4 sich überlappende
+// Ausschnitte (je 60 % Breite/Höhe) geprüft; dort erscheinen Pickel etwa 1,7-mal so groß.
+// Funde am Schnittrand eines Ausschnitts zählen nicht (halb abgeschnitten), gleiche Funde werden
+// zusammengelegt (der stärkste zählt).
+const TILE_FRAC = 0.6;
+export async function detectTiled(can, { tiles = true } = {}) {
+  const W = can.width, H = can.height;
+  const all = (await detectCanvas(can)).map((d) => ({ ...d, src: 'ganz' }));
+  if (tiles) {
+    const tw = Math.round(W * TILE_FRAC), th = Math.round(H * TILE_FRAC);
+    const t = document.createElement('canvas');
+    t.width = tw; t.height = th;
+    const g = t.getContext('2d');
+    for (const ox of [0, W - tw]) for (const oy of [0, H - th]) {
+      await captureIdle();
+      g.clearRect(0, 0, tw, th);
+      g.drawImage(can, ox, oy, tw, th, 0, 0, tw, th);
+      for (const d of await detectCanvas(t)) {
+        const [x1, y1, x2, y2] = d.box, m = 4;
+        // am inneren Schnittrand abgeschnitten?
+        if ((ox > 0 && x1 < m) || (ox + tw < W && x2 > tw - m) || (oy > 0 && y1 < m) || (oy + th < H && y2 > th - m)) continue;
+        all.push({ ...d, box: [x1 + ox, y1 + oy, x2 + ox, y2 + oy], src: 'ausschnitt' });
+      }
+    }
+    t.width = 0; t.height = 0;
+  }
+  // gleiche Klasse an gleicher Stelle: nur den stärksten behalten
+  all.sort((a, b) => b.score - a.score);
+  const out = [];
+  for (const d of all) {
+    const cx = (d.box[0] + d.box[2]) / 2, cy = (d.box[1] + d.box[3]) / 2;
+    const dup = out.some((k) => k.cls === d.cls && (iou(k.box, d.box) > 0.4
+      || (cx > k.box[0] && cx < k.box[2] && cy > k.box[1] && cy < k.box[3])));
+    if (!dup) out.push(d);
+  }
+  return out;
+}
+
 // ---------- Erkennung für eine Fotoserie ----------
 const running = new Map();
 // 3.6: Erkennungsmodell im Hintergrund freigeben, wenn gerade keine Suche läuft
@@ -127,7 +166,7 @@ export function ensureSuggestions(sid, { force = false, onStatus = null } = {}) 
       const can = await loadPhotoCanvas(ph.blob, PHOTO_SIDE);
       const W = can.width, H = can.height;
       const t0 = performance.now();
-      const dets = await detectCanvas(can);
+      const dets = await detectTiled(can, { tiles: settings.detectTiles !== false });
       ms += performance.now() - t0;
       can.width = 0; can.height = 0;
       const facing = facingPerTriangle(lm, W, H);
@@ -165,7 +204,7 @@ export function ensureSuggestions(sid, { force = false, onStatus = null } = {}) 
 
     // 3) Schon Bekanntes weglassen
     const [pimples, allSug] = await Promise.all([loadPimples(), db.getAll('suggestions')]);
-    const { active, marks } = pimplesAt(pimples, date);
+    const { active, marks } = pimplesAt(pimples, date, slot);
     const known = [...active, ...marks];
     const rejected = allSug.filter((s) => s.status === 'abgelehnt' && s.sessionId !== sid && dayDiff(s.date, date) >= 0 && dayDiff(s.date, date) <= 3);
     const mine = allSug.filter((s) => s.sessionId === sid);

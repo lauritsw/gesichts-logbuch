@@ -15,8 +15,10 @@ import { todayStr, onTrim, captureIdle } from './util.js';
 import { firstUse } from './knowledge.js';
 import { alignToRef, warpMap, toRefFrame } from './align.js';
 import { activeGroup } from './inci.js';
+import { reviewStart } from './influence.js';
 
 
+const dayNumOfDate = (date) => Math.round(Date.parse(`${date}T00:00:00Z`) / 86400000);
 function dayDiff(a, b) {
   const pa = a.split('-').map(Number), pb = b.split('-').map(Number);
   return Math.round((Date.UTC(pb[0], pb[1] - 1, pb[2]) - Date.UTC(pa[0], pa[1] - 1, pa[2])) / 86400000);
@@ -356,8 +358,21 @@ export function rednessDelta(maps, map) {
   }
   delta.spread = spread;
   delta.level = level;
+  // 3.9.1: Verschiebung des ganzen Gesichts (Median über alle Gesichtszellen) herausrechnen. Ist alles
+  // gleichmäßig röter, liegt das meist am Licht (z. B. warmes Lampenlicht) – der Belichtungsausgleich
+  // gleicht nur die Helligkeit an, nicht die Lichtfarbe. Vorher wurden dann überall „gerötete Flächen“
+  // (rote Rechtecke) angezeigt, obwohl die Rötung im üblichen Bereich lag.
+  const cz = cellZones(), face = [];
+  for (let i = 0; i < G * G; i++) if (cz[i] >= 0 && Number.isFinite(delta[i])) face.push(delta[i]);
+  const shift = face.length >= 50 ? median(face) : 0;
+  const local = new Float32Array(G * G).fill(NaN);
+  for (let i = 0; i < G * G; i++) if (Number.isFinite(delta[i])) local[i] = delta[i] - shift;
+  delta.shift = shift;
+  delta.local = local;
   return delta;
 }
+// Zelle deutlich röter als der Rest des Gesichts (gemessen am Grundton und seiner Schwankung)
+const hotCell = (delta, i) => delta.local[i] > 1.5 && delta.local[i] > 2.5 * delta.spread[i];
 
 // Zonen, die deutlich röter sind als üblich: ganze Zone (Median) oder ein Teil davon (Zellen)
 export function irritationForMap(maps, map) {
@@ -371,29 +386,32 @@ export function irritationForMap(maps, map) {
     for (let i = 0; i < delta.length; i++) {
       if (cz[i] !== zi || !Number.isFinite(delta[i])) continue;
       n++;
-      if (delta[i] > 1.5 && delta[i] > 2.5 * delta.spread[i]) { hot++; sumD += delta[i]; sumL += delta.level[i]; }
+      if (hotCell(delta, i)) { hot++; sumD += delta.local[i]; sumL += delta.level[i]; }
     }
     const now = map.zones?.[zone]?.a;
     const vals = base.map((m) => m.zones?.[zone]?.a).filter((x) => x != null);
     let whole = null;
     if (now != null && vals.length >= 4) {
-      const m = median(vals), sp = Math.max(0.4, mad(vals)), d = now - m;
+      // 3.9.1: ganze Zone im Vergleich zum Rest des Gesichts (Lichtfarbe herausgerechnet)
+      const m = median(vals), sp = Math.max(0.4, mad(vals)), d = now - m - delta.shift;
       if (d > Math.max(1.0, 2.5 * sp)) whole = { delta: d, pct: d / Math.abs(m) * 100 };
     }
     const share = n ? hot / n : 0;
     if (whole) zones.push({ zone, share: 1, delta: Math.round(whole.delta * 10) / 10, pct: Math.round(whole.pct) });
     else if (n >= 8 && share >= 0.1) zones.push({ zone, share: Math.round(share * 100) / 100, delta: Math.round(sumD / hot * 10) / 10, pct: Math.round(sumD / Math.max(1e-6, sumL) * 100) });
   });
-  return { ready: true, zones };
+  return { ready: true, zones, shift: Math.round(delta.shift * 10) / 10 };
 }
 
 // Größere gerötete Flächen: zusammenhängende Rasterzellen deutlich über dem Grundton
-export function rednessAreas(delta, minCells = 12, thr = 2.5) {
+// 3.9.1: gleiche Regel wie bei „Röter als üblich“ (Schwankung des Grundtons, Lichtfarbe herausgerechnet);
+// vorher reichte ein fester Abstand von 2,5 zum Grundton.
+export function rednessAreas(delta, minCells = 12) {
   if (!delta) return [];
   const G = GRID, seen = new Uint8Array(G * G), areas = [];
   const mask = zoneMask(), cell = MAP_SIZE / G;
   for (let i = 0; i < G * G; i++) {
-    if (seen[i] || !(delta[i] > thr)) continue;
+    if (seen[i] || !hotCell(delta, i)) continue;
     const stack = [i], cells = [];
     seen[i] = 1;
     while (stack.length) {
@@ -404,7 +422,7 @@ export function rednessAreas(delta, minCells = 12, thr = 2.5) {
         const nx = x + dx, ny = y + dy;
         if (nx < 0 || ny < 0 || nx >= G || ny >= G) continue;
         const n = ny * G + nx;
-        if (!seen[n] && delta[n] > thr) { seen[n] = 1; stack.push(n); }
+        if (!seen[n] && hotCell(delta, n)) { seen[n] = 1; stack.push(n); }
       }
     }
     if (cells.length < minCells) continue;
@@ -415,7 +433,7 @@ export function rednessAreas(delta, minCells = 12, thr = 2.5) {
       if (z >= 0) zc[ZONE_KEYS[z]] = (zc[ZONE_KEYS[z]] || 0) + 1;
     }
     const zone = Object.entries(zc).sort((a, b) => b[1] - a[1])[0]?.[0];
-    areas.push({ cells, zone, size: cells.length, mean: Math.round(mean(cells.map((c) => delta[c])) * 10) / 10 });
+    areas.push({ cells, zone, size: cells.length, mean: Math.round(mean(cells.map((c) => delta.local[c])) * 10) / 10 });
   }
   return areas;
 }
@@ -425,7 +443,8 @@ export function causesBefore(map, { days, sessions, productsById, firstUseMap })
   const out = [];
   const dayRec = days.find((d) => d.date === map.date);
   const prevDay = days.find((d) => d.date === addDaysStr(map.date, -1));
-  if (dayRec?.rasur === true || (map.slot === 'morgen' && prevDay?.rasur === true)) out.push('Rasur');
+  // 3.9.1: Das Morgenfoto entsteht vor der Rasur – zählt also die Rasur vom Vortag, das Abendfoto die von heute
+  if (map.slot === 'abend' ? dayRec?.rasur === true : prevDay?.rasur === true) out.push('Rasur');
   const prior = sessions.filter((s) => {
     const dd = dayDiff(s.date, map.date);
     if (map.slot === 'morgen') return dd === 1;
@@ -465,11 +484,13 @@ export function zoneAt(u, v) {
 // Sie zählen nicht als Pickel.
 export const isPimple = (p) => !p.deleted && p.kind !== 'mal';
 
-// Pickel, die zu einem Zeitpunkt aktiv sind bzw. ein sichtbares Mal hinterlassen
-export function pimplesAt(pimples, date) {
+// Pickel, die zu einem Zeitpunkt aktiv sind bzw. ein sichtbares Mal hinterlassen.
+// 3.9.1: mit Tageszeit – auf der Morgenkarte fehlen Pickel, die erst am Abend desselben Tages markiert wurden.
+export function pimplesAt(pimples, date, slot = null) {
   const active = [], marks = [];
   for (const p of pimples) {
     if (p.deleted || p.firstDate > date) continue;
+    if (slot === 'morgen' && p.firstDate === date && p.firstSlot === 'abend') continue;
     if (!p.healedDate || p.healedDate > date) active.push(p);
     else if (p.markType !== 'kein Mal' && (!p.fadedDate || p.fadedDate > date)) marks.push(p); // noch nicht gemessen zählt als Mal
   }
@@ -541,12 +562,15 @@ export async function updateMarks(pimples, maps) {
 }
 
 // ---------------------------------------------------------------------------
-// Pickel nach starken Wirkstoffen
-// Starke Wirkstoffe können die Hautbarriere belasten; laut AAD kann jede Reizung
-// der Haut mehr Pickel bringen. Retinoide und Säuren können außerdem in den
-// ersten Wochen eine Anfangsverschlechterung („Purging“) auslösen.
-// Gezählt werden die an einem Tag neu markierten Pickel, verglichen mit Tagen
-// ohne starken Wirkstoff in den 48 Stunden davor.
+// Mehr neue Pickel als üblich (Schub) – je Fotoserie
+// Starke Wirkstoffe und Rasur können die Haut reizen; laut AAD kann jede Reizung der Haut mehr
+// Pickel bringen. Retinoide und Säuren können außerdem in den ersten Wochen eine
+// Anfangsverschlechterung („Purging“) auslösen.
+// 3.9.1: je Fotoserie statt je Tag. Das Morgenfoto entsteht vor dem Waschen und vor der Rasur –
+// was morgens passiert, zeigt sich frühestens am Abendfoto desselben Tages. Vorher zählte ein Tag
+// (Morgen- und Abendfoto zusammen) gegen Anwendungen von gestern/vorgestern, die Rasur und
+// Morgenpflege desselben Tages fehlten also. Die Pickel der ersten geprüften Serie (Ausgangsstand)
+// zählen nicht als neu.
 // ---------------------------------------------------------------------------
 export const STRONG_LABEL = {
   'Retinoid': 'Retinoid',
@@ -560,11 +584,15 @@ export const IRRITANT_LABEL = { ...STRONG_LABEL, Rasur: 'Rasur' };
 const PURGE_GROUPS = new Set(['Retinoid', 'Säure (BHA)', 'Fruchtsäure (AHA)']);
 const PURGE_DAYS = 42; // 4–6 Wochen
 const IRRITATION_ARTS = new Set(['Brennen', 'Stechen/Kribbeln', 'Spannen', 'Trockenheit/Schuppen', 'Rötung nach dem Auftragen']);
+const WIN_BLOCKS = 4;   // 48 Stunden = 4 Blöcke (Tag/Nacht)
+const MAX_GAP = 4;      // länger ohne geprüfte Serie → nicht auswertbar
 
+// Gruppe eines Inhaltsstoffs: gespeicherte Einordnung (3.9.1: Säuren in kleiner Menge haben keine), sonst nach Namen
+const groupOf = (ing) => (ing.minor ? null : ing.group !== undefined ? ing.group : activeGroup(ing.name));
 function strongIn(product) {
   const out = new Map(); // Gruppe → { ingredient, conc }
   for (const ing of product?.ingredients || []) {
-    const g = activeGroup(ing.name);
+    const g = groupOf(ing);
     if (!g || !STRONG_LABEL[g] || out.has(g)) continue;
     const conc = (product.concentrations?.[ing.key] ?? ing.conc ?? '').toString().trim();
     out.set(g, { ingredient: ing.name, conc });
@@ -572,41 +600,53 @@ function strongIn(product) {
   return out;
 }
 
-function exposureByDay(sessions, productsById, days = []) {
+const dayNumOf = (date) => Math.round(Date.parse(`${date}T00:00:00Z`) / 86400000);
+const blockOfS = (date, slot) => dayNumOf(date) * 2 + (slot === 'abend' ? 1 : 0);
+const blockDateS = (b) => new Date(Math.floor(b / 2) * 86400000).toISOString().slice(0, 10);
+
+// Reizquellen je Block: Morgenpflege und Rasur → Tag-Block, Abendpflege → Nacht-Block
+function exposureByBlock(sessions, productsById, days = []) {
   const m = new Map();
-  for (const d of days) {
-    if (d.rasur !== true) continue;
-    if (!m.has(d.date)) m.set(d.date, []);
-    m.get(d.date).push({ group: 'Rasur', ingredient: null, conc: '', productId: null, product: null, date: d.date, slot: null });
-  }
+  const add = (b, x) => { if (!m.has(b)) m.set(b, []); m.get(b).push(x); };
+  for (const d of days) if (d.rasur === true) add(blockOfS(d.date, 'morgen'), { group: 'Rasur', ingredient: null, conc: '', productId: null, product: null, date: d.date, slot: 'morgen', rasur: true });
   for (const s of sessions) {
     for (const e of s.products || []) {
       const p = productsById.get(e.id);
       if (!p) continue;
-      for (const [group, x] of strongIn(p)) {
-        if (!m.has(s.date)) m.set(s.date, []);
-        m.get(s.date).push({ group, ...x, productId: p.id, product: p.name, date: s.date, slot: s.slot });
-      }
+      for (const [group, x] of strongIn(p)) add(blockOfS(s.date, s.slot), { group, ...x, productId: p.id, product: p.name, date: s.date, slot: s.slot });
     }
   }
   return m;
 }
-
-// Anwendungen in den 48 Stunden vor einem Morgen: gestern und vorgestern
-function windowFor(date, expo) {
-  return [...(expo.get(addDaysStr(date, -1)) || []), ...(expo.get(addDaysStr(date, -2)) || [])];
+function windowFor(b, expo) {
+  const out = [];
+  for (let k = 1; k <= WIN_BLOCKS; k++) out.push(...(expo.get(b - k) || []));
+  return out;
 }
 
-function newPerDay(pimples) {
-  const m = new Map();
-  for (const p of pimples) if (isPimple(p) && p.firstDate) m.set(p.firstDate, (m.get(p.firstDate) || 0) + 1);
-  return m;
-}
-
-// Tage mit Fotos; der allererste zählt nicht (da werden alle schon vorhandenen Pickel markiert)
-function observedDays(maps) {
-  const d = [...new Set(maps.map((m) => m.date))].sort();
-  return d.slice(1);
+// Geprüfte Fotoserien (Block-Nummern) ab dem Ausgangsstand und neue Pickel je Serie
+function observedSessions(maps, pimples, suggestions = []) {
+  const open = new Set(suggestions.filter((x) => x.status === 'offen' || x.status === 'ueberholt').map((x) => x.sessionId));
+  const startB = reviewStart(pimples, suggestions);
+  const obs = [...new Set(maps.filter((m) => !open.has(m.sessionId)).map((m) => blockOfS(m.date, m.slot)))]
+    .filter((b) => startB == null || b >= startB).sort((a, b) => a - b);
+  const newAt = new Map(), idsAt = new Map();
+  for (const p of pimples) {
+    if (!isPimple(p) || !p.firstDate) continue;
+    const b0 = blockOfS(p.firstDate, p.firstSlot || 'morgen');
+    const b = obs.find((x) => x >= b0);
+    if (b == null) continue;
+    newAt.set(b, (newAt.get(b) || 0) + 1);
+    if (!idsAt.has(b)) idsAt.set(b, []);
+    idsAt.get(b).push(p);
+  }
+  // auswertbar: nicht die erste Serie (Ausgangsstand), vorige geprüfte Serie höchstens 2 Tage davor
+  const evals = [];
+  for (let i = 1; i < obs.length; i++) {
+    const gap = obs[i] - obs[i - 1];
+    if (gap <= MAX_GAP) evals.push({ b: obs[i], gap, n: newAt.get(obs[i]) || 0 });
+  }
+  return { obs, evals, newAt, idsAt, startB };
 }
 
 function poissonTail(k, lam) {
@@ -615,7 +655,7 @@ function poissonTail(k, lam) {
   return Math.max(0, 1 - cdf);
 }
 
-const WHEN_DAY = { 1: 'gestern', 2: 'vorgestern' };
+const WHEN_DAY = { 0: 'heute', 1: 'gestern', 2: 'vorgestern' };
 function whenText(useDate, date, slot) {
   const day = WHEN_DAY[dayDiff(useDate, date)] || fmtShort(useDate);
   return slot ? `${day} ${slot === 'morgen' ? 'morgens' : 'abends'}` : day;
@@ -627,7 +667,7 @@ function summarizeWindow(win, date, firstUseMap) {
     if (!by.has(u.group)) by.set(u.group, { group: u.group, label: IRRITANT_LABEL[u.group], ingredient: u.ingredient, products: new Map(), uses: [], start: null });
     const g = by.get(u.group);
     if (u.productId) g.products.set(u.productId, u.conc ? `${u.product} (${u.conc}${/%$/.test(u.conc) ? '' : ' %'})` : u.product);
-    g.uses.push(whenText(u.date, date, u.slot));
+    g.uses.push(u.rasur ? whenText(u.date, date, null) : whenText(u.date, date, u.slot));
     const f = firstUseMap.get(u.productId);
     if (f && (!g.start || f < g.start)) g.start = f;
   }
@@ -637,45 +677,46 @@ function summarizeWindow(win, date, firstUseMap) {
   }));
 }
 
-// Neue Pickel an einem Tag deutlich über dem Üblichen? Mit möglichen Auslösern und Einordnung.
+// Neue Pickel bei einer Fotoserie deutlich über dem Üblichen? Mit möglichen Auslösern und Einordnung.
 // Zeigt die Haut Zeichen einer Reizung, wird der Schub der Reizung zugeordnet – nicht der
-// übrigen Pflege (z. B. reichhaltigen Cremes). Solche Tage tragen ev.irritation = true.
-// ctx: { maps, pimples, sessions, productsById, firstUseMap, feelings, days }
-export function flareForDay(date, ctx) {
-  const { maps, pimples, sessions, productsById, firstUseMap, feelings = [], days = [] } = ctx;
-  const obs = observedDays(maps);
-  if (!obs.includes(date)) return null;
-  const perDay = newPerDay(pimples);
-  const n = perDay.get(date) || 0;
-  if (n < 2) return null;
-  const expo = exposureByDay(sessions, productsById, days);
-  const prior = obs.filter((d) => d < date && dayDiff(d, date) <= 28);
-  let base = prior.filter((d) => !windowFor(d, expo).length), mixed = false;
-  if (base.length < 5) { base = prior; mixed = true; }
-  if (base.length < 4) return { ready: false, n, have: base.length, need: 4 };
-  const sum = base.reduce((s, d) => s + (perDay.get(d) || 0), 0);
-  const lam = (sum + 0.5) / (base.length + 1);
-  if (poissonTail(n, lam) >= 0.05) return null;
+// übrigen Pflege (z. B. reichhaltigen Cremes). Solche Serien tragen ev.irritation = true.
+// ctx: { maps, pimples, sessions, productsById, firstUseMap, feelings, days, suggestions }
+export function flareFor(date, slot, ctx, pre = null) {
+  const { maps, pimples, sessions, productsById, firstUseMap, feelings = [], days = [], suggestions = [] } = ctx;
+  const O = pre?.O || observedSessions(maps, pimples, suggestions);
+  const b = blockOfS(date, slot);
+  const me = O.evals.find((e) => e.b === b);
+  if (!me || me.n < 2) return null;
+  const expo = pre?.expo || exposureByBlock(sessions, productsById, days);
+  // Vergleich: geprüfte Serien der letzten 28 Tage ohne Reizquelle in den 48 Stunden davor
+  const prior = O.evals.filter((e) => e.b < b && b - e.b <= 56);
+  let base = prior.filter((e) => !windowFor(e.b, expo).length), mixed = false;
+  if (base.length < 6) { base = prior; mixed = true; }
+  if (base.length < 6) return { ready: false, n: me.n, have: base.length, need: 6 };
+  const lamBlock = (base.reduce((s, e) => s + e.n, 0) + 0.5) / (base.reduce((s, e) => s + e.gap, 0) + 1);
+  const lam = lamBlock * me.gap;
+  if (poissonTail(me.n, lam) >= 0.05) return null;
 
-  const strong = summarizeWindow(windowFor(date, expo), date, firstUseMap);
-  // übrige Pflege vom Vortag (ohne starke Wirkstoffe); neue Produkte gesondert
+  const strong = summarizeWindow(windowFor(b, expo), date, firstUseMap);
+  // übrige Pflege in den 24 Stunden davor (ohne starke Wirkstoffe); neue Produkte gesondert
   const others = [], newOnes = [];
   const seen = new Set();
-  for (const ses of sessions.filter((x) => dayDiff(x.date, date) === 1)) {
+  for (const ses of sessions.filter((x) => { const d = b - blockOfS(x.date, x.slot); return d >= 1 && d <= 2; })) {
     for (const e of ses.products || []) {
       const pr = productsById.get(e.id);
       if (!pr || seen.has(pr.id) || strongIn(pr).size) continue;
       seen.add(pr.id);
       const first = firstUseMap.get(pr.id);
-      if (first && dayDiff(first, date) <= 5) newOnes.push(pr.name);
-      others.push(first && dayDiff(first, date) <= 5 ? `${pr.name} (neu)` : pr.name);
+      const isNew = first && dayDiff(first, date) <= 5;
+      if (isNew) newOnes.push(pr.name);
+      others.push(isNew ? `${pr.name} (neu)` : pr.name);
     }
   }
   const strongProducts = new Set(strong.flatMap((g) => g.products.map((x) => x.replace(/ \([^)]*\)$/, ''))));
 
-  // Zeichen einer gereizten Haut bzw. geschwächten Hautbarriere
+  // Zeichen einer gereizten Haut bzw. geschwächten Hautbarriere: diese und die vorige Karte
   const signs = [];
-  for (const m of maps.filter((x) => x.date === date || x.date === addDaysStr(date, -1))) {
+  for (const m of maps.filter((x) => { const d = b - blockOfS(x.date, x.slot); return d >= 0 && d <= 2; })) {
     const ir = irritationForMap(maps, m);
     if (ir.ready && ir.zones.length) {
       signs.push(`Rötung über deinem Grundton (${ir.zones.map((z) => ZONE_LABELS[z.zone]).join(', ')})`);
@@ -684,8 +725,8 @@ export function flareForDay(date, ctx) {
   }
   const felt = feelings.filter((f) => IRRITATION_ARTS.has(f.art) && dayDiff(f.date, date) >= 0 && dayDiff(f.date, date) <= 2);
   if (felt.length) signs.push(`Hautgefühl: ${[...new Set(felt.map((f) => f.art))].join(', ')}`);
-  const earlier = pimples.filter((x) => isPimple(x) && x.firstDate < date && x.zone);
-  const todays = pimples.filter((x) => isPimple(x) && x.firstDate === date && x.zone);
+  const todays = (O.idsAt.get(b) || []).filter((x) => x.zone);
+  const earlier = pimples.filter((x) => isPimple(x) && x.zone && x.firstDate && blockOfS(x.firstDate, x.firstSlot || 'morgen') < b - me.gap + 1 && !todays.includes(x));
   if (earlier.length >= 8 && todays.length >= 2) {
     const share = {};
     for (const x of earlier) share[x.zone] = (share[x.zone] || 0) + 1 / earlier.length;
@@ -707,7 +748,7 @@ export function flareForDay(date, ctx) {
     : totalUses >= 3 ? `${totalUses} Anwendungen innerhalb von 48 Stunden` : null;
   const recent = strongUses.filter((g) => PURGE_GROUPS.has(g.group) && g.daysSinceStart != null && g.daysSinceStart <= PURGE_DAYS);
 
-  const ev = { ready: true, date, n, expected: Math.round(lam * 10) / 10, baseDays: base.length, mixed, strong, others, irritation: false, assessment: null };
+  const ev = { ready: true, date, slot, n: me.n, expected: Math.round(lam * 10) / 10, baseN: base.length, mixed, strong, others, irritation: false, assessment: null };
   if (signs.length) {
     ev.irritation = true;
     ev.assessment = { kind: 'reizung', signs, irritants: [...new Set(irritants)], load, sources: ['aadHabits'] };
@@ -719,79 +760,58 @@ export function flareForDay(date, ctx) {
   return ev;
 }
 
-function diffCI(a, b, iters = 1000) {
-  let s = 99991 >>> 0;
-  const rnd = () => { s = (s + 0x6d2b79f5) >>> 0; let t = s; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
-  const res = [];
-  for (let k = 0; k < iters; k++) {
-    let sa = 0, sb = 0;
-    for (let i = 0; i < a.length; i++) sa += a[Math.floor(rnd() * a.length)];
-    for (let i = 0; i < b.length; i++) sb += b[Math.floor(rnd() * b.length)];
-    res.push(sa / a.length - sb / b.length);
-  }
-  res.sort((x, y) => x - y);
-  return { diff: mean(a) - mean(b), lo: res[Math.floor(iters * 0.025)], hi: res[Math.floor(iters * 0.975)] };
-}
+export const __test_block = blockOfS; // nur für Tests
 
-// Je Wirkstoffgruppe: neue Pickel pro Tag nach der Anwendung gegen Tage ohne starken Wirkstoff
-export function strongReport(ctx) {
-  const { maps, pimples, sessions, productsById } = ctx;
-  const obs = observedDays(maps);
-  const perDay = newPerDay(pimples);
-  const expo = exposureByDay(sessions, productsById, ctx.days || []);
-  const none = [], groups = new Map();
-  for (const d of obs) {
-    const win = windowFor(d, expo);
-    const v = perDay.get(d) || 0;
-    if (!win.length) { none.push(v); continue; }
-    for (const g of new Set(win.map((u) => u.group))) {
-      if (!groups.has(g)) groups.set(g, { days: [], products: new Set() });
-      groups.get(g).days.push({ d, v });
-      for (const u of win) if (u.group === g && u.product) groups.get(g).products.add(u.product);
-    }
-  }
-  const usedGroups = new Set();
-  for (const list of expo.values()) for (const u of list) usedGroups.add(u.group);
-  const span = obs.length ? dayDiff(obs[0], obs.at(-1)) : 0;
-  const rows = [...usedGroups].map((g) => {
-    const x = groups.get(g);
-    const exp = x ? x.days.map((e) => e.v) : [];
-    const row = { group: g, label: IRRITANT_LABEL[g], products: x ? [...x.products] : [], nExp: exp.length, nNone: none.length };
-    if (exp.length < 3 || none.length < 5) return { ...row, status: 'wenig' };
-    const ci = diffCI(exp, none);
-    return {
-      ...row, ...ci, meanExp: mean(exp), meanNone: mean(none),
-      status: exp.length >= 8 && none.length >= 8 && span >= 28 ? 'belastbar' : 'Tendenz',
-      verdict: ci.lo > 0 ? 'mehr' : ci.hi < 0 ? 'weniger' : 'gleich',
-    };
-  });
+// Serien der letzten 4 Wochen mit deutlich mehr neuen Pickeln
+export function flareReport(ctx) {
+  const O = observedSessions(ctx.maps, ctx.pimples, ctx.suggestions || []);
+  const expo = exposureByBlock(ctx.sessions, ctx.productsById, ctx.days || []);
+  const todayB = blockOfS(todayStr(), 'abend');
   const flares = [];
-  for (const d of obs.filter((x) => dayDiff(x, todayStr()) <= 28)) {
-    const ev = flareForDay(d, ctx);
+  for (const e of O.evals.filter((x) => todayB - x.b <= 56)) {
+    const date = blockDateS(e.b), slot = e.b % 2 ? 'abend' : 'morgen';
+    const ev = flareFor(date, slot, ctx, { O, expo });
     if (ev?.ready) flares.push(ev);
   }
-  return { rows, flares: flares.reverse(), nObs: obs.length };
+  return { flares: flares.reverse(), nObs: O.evals.length, startB: O.startB };
 }
 
 // ---------------------------------------------------------------------------
 // Verläufe: früh „Tendenz“, ab 4 Wochen „belastbar“
 // ---------------------------------------------------------------------------
+// 3.9.1: Aufeinanderfolgende Tage ähneln sich (Licht, Haut). Der einfache Bootstrap tut so, als wären
+// alle Tage unabhängig – der Bereich wird dann zu eng. Ausgleich: Bereich um den Faktor
+// √((1+ρ)/(1−ρ)) weiten (ρ = Korrelation von Tag zu Tag über die ganze Reihe, höchstens 0,8).
+// Ein echter Trend erhöht ρ ebenfalls – der Bereich wird dann eher zu weit als zu eng.
+function lag1(v) {
+  if (v.length < 6) return 0;
+  const m = mean(v);
+  let num = 0, den = 0;
+  for (let i = 0; i < v.length; i++) { den += (v[i] - m) ** 2; if (i) num += (v[i] - m) * (v[i - 1] - m); }
+  return den > 0 ? Math.max(0, Math.min(0.8, num / den)) : 0;
+}
+function widen(r, rho) {
+  if (!r || !(rho > 0)) return r;
+  const f = Math.sqrt((1 + rho) / (1 - rho));
+  return { ...r, lo: r.pct - (r.pct - r.lo) * f, hi: r.pct + (r.hi - r.pct) * f, rho: Math.round(rho * 100) / 100 };
+}
 export function compareSeries(series) {
   // series: [{ date, v }] aufsteigend
   if (series.length < 2) return { status: 'wenig', have: series.length, need: 6 };
+  const rho = lag1(series.map((s) => s.v));
   const last = series.at(-1).date;
   const span = dayDiff(series[0].date, last);
   if (span >= 35) {
     const recent = series.filter((s) => dayDiff(s.date, last) < 7).map((s) => s.v);
     const old = series.filter((s) => { const d = dayDiff(s.date, last); return d >= 28 && d < 35; }).map((s) => s.v);
     if (recent.length >= 3 && old.length >= 3) {
-      const r = pctChange(old, recent);
+      const r = widen(pctChange(old, recent), rho);
       if (r) return { status: recent.length >= 5 && old.length >= 5 ? 'belastbar' : 'Tendenz', refKind: 'weeks', ...r };
     }
   }
   if (series.length >= 6) {
     const h = Math.floor(series.length / 2);
-    const r = pctChange(series.slice(0, h).map((s) => s.v), series.slice(h).map((s) => s.v));
+    const r = widen(pctChange(series.slice(0, h).map((s) => s.v), series.slice(h).map((s) => s.v)), rho);
     if (r) return { status: 'Tendenz', refKind: 'start', refRange: `${fmtShort(series[0].date)}–${fmtShort(series[h - 1].date)}`, ...r };
   }
   return { status: 'wenig', have: series.length, need: 6 };
@@ -799,8 +819,8 @@ export function compareSeries(series) {
 function fmtShort(s) { const [, m, d] = s.split('-').map(Number); return `${d}.${m}.`; }
 
 export async function computeReport() {
-  const [maps, pimples, sessions, products, days, feelings] = await Promise.all([
-    allMaps(), loadPimples(), db.getAll('sessions'), db.getAll('products'), db.getAll('days'), db.getAll('feelings'),
+  const [maps, pimples, sessions, products, days, feelings, suggestions] = await Promise.all([
+    allMaps(), loadPimples(), db.getAll('sessions'), db.getAll('products'), db.getAll('days'), db.getAll('feelings'), db.getAll('suggestions'),
   ]);
   const vec = await chromoVectors(maps);
   const mornings = maps.filter((m) => m.slot === 'morgen');
@@ -813,16 +833,21 @@ export async function computeReport() {
   await updateMarks(pimples, maps);
   const live = pimples.filter(isPimple);
   const ownMarks = pimples.filter((p) => !p.deleted && p.kind === 'mal');
-  const healed = live.filter((p) => p.healedDate);
+  // 3.9.1: Ausgangsstand (bei der ersten Serie eingetragene, schon vorhandene Pickel) ist nicht „neu“,
+  // und ihre Abheildauer ist unbekannt (sie bestanden schon vorher)
+  const startB = reviewStart(pimples, suggestions);
+  const atStart = (p) => startB != null && p.firstDate && (dayNumOfDate(p.firstDate) * 2 + (p.firstSlot === 'abend' ? 1 : 0)) <= startB;
+  const fresh = live.filter((p) => !atStart(p));
+  const healed = fresh.filter((p) => p.healedDate);
   const heal = healed.map((p) => dayDiff(p.firstDate, p.healedDate));
-  const faded = healed.filter((p) => p.fadedDate && p.markType && p.markType !== 'kein Mal');
+  const faded = live.filter((p) => p.healedDate && p.fadedDate && p.markType && p.markType !== 'kein Mal'); // Verblassen ist auch beim Ausgangsstand messbar
   const fade = faded.map((p) => dayDiff(p.healedDate, p.fadedDate));
   const today = todayStr();
-  const lastWeek = live.filter((p) => dayDiff(p.firstDate, today) < 7).length;
-  const firstDates = live.map((p) => p.firstDate).sort();
-  const spanDays = firstDates.length ? dayDiff(firstDates[0], today) : 0;
+  const lastWeek = fresh.filter((p) => dayDiff(p.firstDate, today) < 7).length;
+  const startDate = startB != null ? new Date(Math.floor(startB / 2) * 86400000).toISOString().slice(0, 10) : null;
+  const spanDays = startDate ? dayDiff(startDate, today) : 0;
   const weeksBefore = Math.floor((spanDays - 7) / 7);
-  const before = weeksBefore >= 1 ? live.filter((p) => { const d = dayDiff(p.firstDate, today); return d >= 7 && d < 7 + weeksBefore * 7; }).length / weeksBefore : null;
+  const before = weeksBefore >= 1 ? fresh.filter((p) => { const d = dayDiff(p.firstDate, today); return d >= 7 && d < 7 + weeksBefore * 7; }).length / weeksBefore : null;
   const zonesCount = {};
   for (const p of live) if (p.zone) zonesCount[p.zone] = (zonesCount[p.zone] || 0) + 1;
 
@@ -845,7 +870,7 @@ export async function computeReport() {
     if (rec.length >= 5 && old.length >= 5 && median(rec) - median(old) > 1.5) rosacea = { delta: Math.round((median(rec) - median(old)) * 10) / 10 };
   }
 
-  const strong = strongReport({ maps, pimples, sessions, productsById, firstUseMap, feelings, days });
+  const strong = flareReport({ maps, pimples, sessions, productsById, firstUseMap, feelings, days, suggestions });
 
   return {
     nMaps: maps.length, nMornings: mornings.length, metric, vec, redness, strong,

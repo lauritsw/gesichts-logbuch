@@ -2,8 +2,12 @@
 //
 // Idee: Jede Fotoserie (morgens/abends) beendet einen Zeitraum. Gezählt werden die Pickel, die bei
 // dieser Serie neu markiert wurden. Was vorher passiert ist (Pflege, Reinigung nur mit Wasser,
-// Rasur, Sport, Zucker), wird jedem 12-Stunden-Block zugeordnet – getrennt nach „direkt danach“
-// (im Block nach der Anwendung) und „1–1½ Tage später“ (in einem der 3 Blöcke davor angewendet).
+// Rasur, Sport, Zucker), wird jedem Block zugeordnet – getrennt nach „direkt danach“ (im Block nach
+// der Anwendung) und „1–1½ Tage später“ (in einem der 3 Blöcke davor angewendet).
+// Blöcke: „Tag“ = Morgenfoto bis Abendfoto, „Nacht“ = Abendfoto bis Morgenfoto. Das Morgenfoto entsteht
+// vor dem Waschen und vor der Rasur, das Abendfoto spät abends – darum gehören Morgenpflege, Rasur,
+// Sport und Zucker eines Tages in den Tag-Block (3.9.1: Sport und Zucker standen vorher in der Nacht),
+// die Abendpflege in den Nacht-Block.
 //
 // Modell: Poisson-Regression für alle Faktoren gleichzeitig (so werden Produkte, die am selben
 // Abend benutzt wurden, auseinandergehalten, sofern sie auch mal einzeln benutzt wurden), mit
@@ -30,6 +34,7 @@ const blockOf = (date, slot) => dayNum(date) * 2 + (slot === 'abend' ? 1 : 0);
 const blockDate = (b) => new Date(Math.floor(b / 2) * 86400000).toISOString().slice(0, 10);
 const blockSlot = (b) => (b % 2 ? 'abend' : 'morgen');
 const ZUCKER_V = { wenig: 0, mittel: 0.5, viel: 1 };
+const DAY_FACTORS = new Set(['rasur', 'sport', 'zucker']); // gelten für den Tag-Block (Morgen → Abend)
 
 // ---------------------------------------------------------------------------
 // Lineare Algebra (kleine Matrizen)
@@ -118,6 +123,16 @@ export function fitBlockPoisson(blocks, intervals, sd, { maxIter = 60 } = {}) {
   return { beta, cov, phi, edf, converged, mu };
 }
 
+// Erste Serie, bei der Pickel/Male markiert oder Vorschläge geprüft wurden (Block-Nummer) – oder null
+export function reviewStart(pimples, suggestions = []) {
+  let b = null;
+  const take = (date, slot) => { if (!date) return; const x = blockOf(date, slot || 'morgen'); if (b == null || x < b) b = x; };
+  for (const p of pimples) if (!p.deleted) take(p.firstDate, p.firstSlot);
+  for (const s of suggestions) if (s.status === 'bestaetigt' || s.status === 'geaendert' || s.status === 'abgelehnt') take(s.date, s.slot);
+  return b;
+}
+export { blockOf };
+
 // ---------------------------------------------------------------------------
 // Zeitleiste aufbauen
 // ---------------------------------------------------------------------------
@@ -126,7 +141,10 @@ export function buildData({ sessions, days, photos, pimples, suggestions = [], p
   const productsById = new Map(products.map((p) => [p.id, p]));
   const sesBy = new Map(sessions.map((s) => [`${s.date}_${s.slot}`, s]));
   const dayBy = new Map(days.map((d) => [d.date, d]));
-  const openBy = new Set(suggestions.filter((s) => s.status === 'offen').map((s) => s.session));
+  // 3.9.1: Eine Serie gilt nur als geprüft, wenn keine Vorschläge offen sind und keine ungeprüft „überholt“
+  // wurden (die spätere Serie fand dieselbe Stelle, bevor diese geprüft war). Vorher stand hier
+  // fälschlich s.session statt s.sessionId – offene Vorschläge wurden gar nicht berücksichtigt.
+  const openBy = new Set(suggestions.filter((s) => s.status === 'offen' || s.status === 'ueberholt').map((s) => s.sessionId));
   // Zeitpunkt jeder Fotoserie (Median der Aufnahmezeiten)
   const takenBy = new Map();
   for (const ph of photos) {
@@ -147,16 +165,18 @@ export function buildData({ sessions, days, photos, pimples, suggestions = [], p
     if (openBy.has(sid)) continue;
     obsSet.add(blockOf(m.date, m.slot));
   }
-  const obs = [...obsSet].sort((a, b) => a - b);
-  // neue Pickel je Serie
+  // 3.9.1: Beginn = erste Serie, bei der markiert oder geprüft wurde. Dort werden alle schon vorhandenen
+  // Pickel eingetragen – das sind keine neuen. (Vorher zählten sie als neue Pickel des ersten Zeitraums.)
+  const startB = reviewStart(pimples, suggestions);
+  const obs = [...obsSet].filter((b) => startB == null || b >= startB).sort((a, b) => a - b);
+  // neue Pickel je Serie: gezählt bei der nächsten geprüften Serie ab der Markierung (3.9.1: vorher gingen
+  // Pickel verloren, die bei einer nicht geprüften Serie markiert wurden)
   const newAt = new Map();
   for (const p of pimples) {
     if (!isPimple(p) || !p.firstDate) continue;
-    let b = p.firstSlot ? blockOf(p.firstDate, p.firstSlot) : null;
-    if (b == null || !obsSet.has(b)) {
-      const bm = blockOf(p.firstDate, 'morgen');
-      b = obsSet.has(bm) ? bm : bm + 1;
-    }
+    const b0 = blockOf(p.firstDate, p.firstSlot || 'morgen');
+    const b = obs.find((x) => x >= b0);
+    if (b == null) continue;
     newAt.set(b, (newAt.get(b) || 0) + 1);
   }
   // Zeiträume (Strecken mit höchstens MAX_GAP_BLOCKS Abstand; die erste Serie einer Strecke ist nur Start)
@@ -189,15 +209,15 @@ export function buildData({ sessions, days, photos, pimples, suggestions = [], p
       }
     }
     const d = dayBy.get(date) || {};
-    if (inputs.rasur !== false && slot === 'morgen') {
+    if (inputs.rasur !== false && slot === 'morgen') { // Rasur nach dem Morgenfoto → zeigt sich am Abendfoto
       if (d.rasur == null) unknown.add('rasur'); else if (d.rasur === true) items.set('rasur', 1);
       used.set('rasur', { label: 'Rasur', kind: 'tag' });
     }
-    if (inputs.sport !== false && slot === 'abend') {
+    if (inputs.sport !== false && slot === 'morgen') {
       if (d.sport == null) unknown.add('sport'); else if (d.sport === true) items.set('sport', 1);
       used.set('sport', { label: 'Sport', kind: 'tag' });
     }
-    if (inputs.zucker !== false && slot === 'abend') {
+    if (inputs.zucker !== false && slot === 'morgen') {
       if (d.zucker == null) unknown.add('zucker'); else if (ZUCKER_V[d.zucker]) items.set('zucker', ZUCKER_V[d.zucker]);
       used.set('zucker', { label: 'Zucker (wenig → viel)', kind: 'tag' });
     }
@@ -234,9 +254,8 @@ export function buildData({ sessions, days, photos, pimples, suggestions = [], p
       for (let k = 1; k <= LAG_BLOCKS; k++) {
         const pe = ev(bl.b - k);
         if (pe.unknown.has(g)) continue;
-        // Tagesfaktoren gibt es nur an einer Tageszeit; die andere zählt nicht als „bekannt 0“
-        if (g === 'rasur' && blockSlot(bl.b - k) !== 'morgen') continue;
-        if ((g === 'sport' || g === 'zucker') && blockSlot(bl.b - k) !== 'abend') continue;
+        // Tagesfaktoren gibt es nur im Tag-Block; der Nacht-Block zählt nicht als „bekannt 0“
+        if (DAY_FACTORS.has(g) && blockSlot(bl.b - k) !== 'morgen') continue;
         known++;
         v = Math.max(v, pe.items.get(f) || 0);
       }
@@ -263,8 +282,7 @@ export function influenceReport(input) {
     for (const bl of blocks) {
       const v = bl.direct.get(f);
       if (v == null) continue;
-      if (f === 'rasur' && bl.slot !== 'morgen') continue;
-      if ((f === 'sport' || f === 'zucker') && bl.slot !== 'abend') continue;
+      if (DAY_FACTORS.has(f) && bl.slot !== 'morgen') continue;
       cnt[bl.slot][v > 0 ? 0 : 1]++;
     }
     const slotsOk = ['morgen', 'abend'].filter((s) => cnt[s][0] >= MIN_EXP && cnt[s][1] >= MIN_EXP);

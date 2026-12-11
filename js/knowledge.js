@@ -39,7 +39,7 @@ const REACTIONS = [
     source: 'aadRetinol',
   },
   {
-    match: (ing) => ing.name === 'Benzoyl Peroxide' || ing.name === 'Salicylic Acid', label: 'Benzoylperoxid/Salicylsäure', expected: true, weeks: Infinity,
+    match: (ing) => ing.name === 'Benzoyl Peroxide' || (ing.name === 'Salicylic Acid' && !ing.minor), label: 'Benzoylperoxid/Salicylsäure', expected: true, weeks: Infinity,
     arts: ['Rötung nach dem Auftragen', 'Brennen', 'Trockenheit/Schuppen', 'Jucken', 'Spannen'],
     text: 'Örtliche Reizung wie Rötung, Brennen, Trockenheit, Jucken, Schälen oder leichte Schwellung an der Auftragestelle steht laut FDA bereits auf dem Beipackzettel.',
     source: 'fdaAcne',
@@ -51,7 +51,7 @@ const REACTIONS = [
     source: 'niacinamide',
   },
   {
-    match: (ing) => activeGroup(ing.name) === 'Fruchtsäure (AHA)', label: 'Fruchtsäure (AHA)', expected: false, weeks: 0,
+    match: (ing) => activeGroup(ing.name) === 'Fruchtsäure (AHA)' && !ing.minor, label: 'Fruchtsäure (AHA)', expected: false, weeks: 0,
     arts: ['Brennen', 'Stechen/Kribbeln', 'Jucken', 'Trockenheit/Schuppen', 'Rötung nach dem Auftragen', 'Spannen'],
     text: 'Bei der FDA gemeldete Reaktionen: am häufigsten Brennen, dazu Ausschlag, Schwellung, Schälen und Jucken; Fruchtsäuren machen die Haut außerdem lichtempfindlicher.',
     source: 'fdaAha',

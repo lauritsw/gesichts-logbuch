@@ -39,6 +39,7 @@ export const DEFAULT_SETTINGS = {
   camera: 'vorne',
   detect: true,        // Version 3: Pickel nach jeder Fotoserie vorschlagen
   detectMarks: true,   // auch Pickelmale vorschlagen (strengere Schwelle)
+  detectTiles: true,   // 3.9.1: zusätzlich in 4 Ausschnitten suchen (kleine Pickel)
   backupReminderDays: 7,
 };
 

@@ -116,9 +116,16 @@ function fileset() {
   return filesetPromise;
 }
 
+// 3.9.1: Auf dem iPhone rechnet die Gesichtserkennung auf dem Prozessor (CPU) statt auf der Grafik (GPU).
+// Alle Hänger der Aufnahme seit 3.6 fielen in den Moment, in dem eine GPU-Gesichtserkennung angelegt wurde,
+// während die Kamera lief (05., 08., 09.12.: zweite Instanz beim ersten Foto; 10.12.: „Gesichtserkennung
+// startet …“). Auf dem iPhone laufen Kamera und WebGL im selben Grafikprozess. Die MediaPipe-GPU-Ausgabe
+// auf iOS-Safari gilt außerdem als unzuverlässig (MediaPipe-Issue #6142, iOS 18.7: falsche Ergebnisse,
+// mit CPU richtig). Andere Geräte: weiter zuerst GPU.
 async function createLandmarker(mode, onStatus) {
   const bytes = await modelBytes(onStatus);
   onStatus?.('Gesichtserkennung startet …');
+  const t0 = performance.now();
   const fs = await fileset();
   const opts = (delegate, buf) => ({
     baseOptions: { modelAssetBuffer: buf, delegate },
@@ -127,16 +134,19 @@ async function createLandmarker(mode, onStatus) {
     outputFaceBlendshapes: false,
     outputFacialTransformationMatrixes: false,
   });
-  try {
-    const lm = await FaceLandmarker.createFromOptions(fs, opts('GPU', bytes.slice()));
-    modelInfo.delegate = 'GPU';
-    return lm;
-  } catch (e) {
-    console.warn('GPU nicht nutzbar, nehme CPU', e);
-    const lm = await FaceLandmarker.createFromOptions(fs, opts('CPU', bytes.slice()));
-    modelInfo.delegate = 'CPU';
-    return lm;
+  const order = IS_IOS ? ['CPU', 'GPU'] : ['GPU', 'CPU'];
+  let lm = null, used = null, firstErr = null;
+  for (const d of order) {
+    try { lm = await FaceLandmarker.createFromOptions(fs, opts(d, bytes.slice())); used = d; break; } catch (e) {
+      console.warn(`Gesichtserkennung mit ${d} nicht nutzbar`, e);
+      firstErr = firstErr || e;
+    }
   }
+  if (!lm) throw firstErr || new Error('Gesichtserkennung ließ sich nicht starten');
+  modelInfo.delegate = used;
+  const secs = (performance.now() - t0) / 1000;
+  diag.log('kamera', `Gesichtserkennung (${mode === 'VIDEO' ? 'Aufnahme' : 'Karten'}) bereit nach ${secs.toFixed(1).replace('.', ',')} s (${used})`);
+  return lm;
 }
 
 let landmarkerPromise = null;
@@ -326,6 +336,7 @@ async function runCapture(opts, resolve) {
   const detCtx = detCanvas.getContext('2d');
   let lightOn = false, lastShot = null, starting = false, lastLm = null, badSince = 0;
   let switchT = null; // Zeiten beim Kamerawechsel (für die Messwerte)
+  let detEma = 0; const detTimes = []; // Rechenzeit der Gesichtserkennung je Bild (3.9.1)
   let shotInfo = null; // laufendes Foto (3.6.1)
   function step(name) {
     if (!shotInfo) return;
@@ -626,18 +637,27 @@ async function runCapture(opts, resolve) {
 
   if (!(await startCamera())) return;
 
-  // Gesichtserkennung laden
+  // Gesichtserkennung laden. 3.9.1: Dauert es ungewöhnlich lange, Hinweis zeigen – auslösen geht auch ohne.
   setMsg('Gesichtserkennung wird geladen …');
+  const lmT0 = performance.now();
+  const slowTimer = setTimeout(() => {
+    if (!running || landmarker) return;
+    setMsg('Gesichtserkennung braucht ungewöhnlich lange – du kannst schon selbst auslösen.');
+    diag.log('kamera', 'Gesichtserkennung nach 10 s noch nicht bereit');
+  }, 10000);
   try {
     landmarker = await loadLandmarker((s) => setMsg(s));
     if (!running) return;
+    const waited = performance.now() - lmT0;
+    if (waited > 10000) diag.log('kamera', `Gesichtserkennung erst nach ${Math.round(waited / 1000)} s bereit`);
     setMsg(ANGLE_DEF[current()]?.text || '', ANGLE_DEF[current()]?.arrow || '');
   } catch (e) {
     console.warn(e);
     landmarker = null;
+    diag.log('kamera', `Gesichtserkennung nicht verfügbar: ${diag.errText(e)}`);
     setMsg('Automatische Führung nicht verfügbar – bitte selbst auslösen.');
     metricsEl.textContent = `Fehler: ${modelInfo.error || e.message}`;
-  }
+  } finally { clearTimeout(slowTimer); }
 
   // ---------- Bildmessung ----------
   function measureImage(lm, W, H) {
@@ -671,7 +691,9 @@ async function runCapture(opts, resolve) {
   }
 
   function isStable(now) {
-    history = history.filter((h) => now - h.t < 450);
+    // 3.9.1: Fenster wächst mit dem Messtakt (auf der CPU kommen weniger Messungen pro Sekunde)
+    const win = Math.max(450, 3.5 * Math.max(70, 2 * detEma));
+    history = history.filter((h) => now - h.t < win);
     if (history.length < 4 || now - history[0].t < 280) return false;
     const last = history[history.length - 1], lim = rear() ? 0.022 : 0.016; // vorher 0.012
     return history.every((h) => Math.hypot(h.x - last.x, h.y - last.y) < lim);
@@ -706,7 +728,8 @@ async function runCapture(opts, resolve) {
     }
     if (now - lastFrameAt > STALL_MS && now - lastRestart > 8000) { restartCamera(`Kamerabild stand ${Math.round((now - lastFrameAt) / 100) / 10} s still`); return; }
     if (video.readyState < 2) return;
-    if (now - lastRun < 70) return;
+    // 3.9.1: höchstens etwa die Hälfte der Zeit rechnen (auf der CPU braucht ein Bild länger)
+    if (now - lastRun < Math.max(70, 2 * detEma)) return;
     lastRun = now;
     let res;
     const vw = video.videoWidth, vh = video.videoHeight;
@@ -715,7 +738,19 @@ async function runCapture(opts, resolve) {
     const dw = Math.round(vw * k), dh = Math.round(vh * k);
     if (detCanvas.width !== dw || detCanvas.height !== dh) { detCanvas.width = dw; detCanvas.height = dh; }
     detCtx.drawImage(video, 0, 0, dw, dh);
-    try { res = landmarker.detectForVideo(detCanvas, nextTs()); detectErrors = 0; } catch (e) {
+    const td = performance.now();
+    try {
+      res = landmarker.detectForVideo(detCanvas, nextTs()); detectErrors = 0;
+      const dt = performance.now() - td;
+      detEma = detEma ? 0.8 * detEma + 0.2 * dt : dt;
+      if (detTimes.length < 40) {
+        detTimes.push(dt);
+        if (detTimes.length === 40) {
+          const t = [...detTimes].sort((a, b) => a - b);
+          diag.log('kamera', `Gesichtserkennung je Bild: ${Math.round(t[20])} ms (höchstens ${Math.round(t[39])} ms, ${modelInfo.delegate || '?'})`);
+        }
+      }
+    } catch (e) {
       console.warn(e);
       if (++detectErrors === 15) { setMsg('Gesichtserkennung hängt – wird neu gestartet …'); restartLandmarker(`Erkennung 15× fehlgeschlagen (${diag.errText(e)})`); }
       return;

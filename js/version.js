@@ -1,9 +1,24 @@
 // Bei jedem Update zusammen mit VERSION in sw.js erhöhen.
-export const APP_VERSION = '3.9.0';
+export const APP_VERSION = '3.9.1';
 
 // Neuerungen je Version – nach einem Update einmal angezeigt (neueste zuerst eintragen).
 // Sachlich und knapp formulieren, ohne persönliche Anrede.
 export const CHANGES = [
+  {
+    v: '3.9.1',
+    items: [
+      'Gesichtskarte: keine roten Rechtecke mehr. Gerötete Flächen zählen nur, wenn eine Stelle deutlich röter ist als der Rest des Gesichts; ist das ganze Gesicht gleichmäßig röter (meist Lampenlicht), wird das herausgerechnet und genannt.',
+      'Pickelsuche zusätzlich in 4 Ausschnitten des Fotos – findet kleinere Pickel (abschaltbar unter Automatische Erkennung).',
+      'Gesichtserkennung der Aufnahme rechnet auf dem iPhone auf dem Prozessor statt auf der Grafik; dauert das Laden ungewöhnlich lange, erscheint ein Hinweis (Auslösen geht trotzdem).',
+      'Auswertung: Sport und Zucker zählen für den Tag (Morgenfoto bis Abendfoto) statt für die Nacht.',
+      'Auswertung: Fotoserien mit offenen Vorschlägen zählen erst nach dem Prüfen; die beim Start eingetragenen Pickel gelten als Ausgangsstand, nicht als neu.',
+      'Mehr neue Pickel als üblich: je Fotoserie statt je Tag; Rasur und Morgenpflege zählen für das Abendfoto desselben Tages.',
+      'Rötung: Rasur zählt erst ab dem Abendfoto; Änderungen ohne deutlichen Unterschied werden so benannt; der Unsicherheitsbereich berücksichtigt, dass aufeinanderfolgende Tage sich ähneln.',
+      'Morgenkarte zeigt keine Pickel mehr, die erst am Abend desselben Tages markiert wurden.',
+      'Milch- und Salicylsäure in kleiner Menge (z. B. am Ende der Liste) gelten nicht mehr als Peeling-Wirkstoff.',
+      'Updates laden weniger Daten (Gesichtserkennung wird behalten).',
+    ],
+  },
   {
     v: '3.9.0',
     items: [

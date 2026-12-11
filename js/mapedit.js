@@ -163,7 +163,7 @@ export async function openMapEditor(opts) {
 
   async function reload() {
     const all = opts.loadPimples ? await opts.loadPimples() : await db.getAll('pimples');
-    const { active, marks } = opts.pimplesAt(all, date);
+    const { active, marks } = opts.pimplesAt(all, date, slot);
     items = [...marks, ...active];
     try { sugs = opts.loadSuggestions ? await opts.loadSuggestions() : []; } catch { sugs = []; }
     drawMarkers();

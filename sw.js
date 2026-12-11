@@ -2,11 +2,19 @@
 // Bei jedem Update VERSION erhöhen (gleich wie in js/version.js).
 // Fotos und Einträge liegen in IndexedDB und werden hier nie angefasst.
 
-const VERSION = '3.9.0';
+const VERSION = '3.9.1';
 const CACHE = `gl-app-${VERSION}`;
 const ORT_CACHE = 'gl-ort-1.31.1';
 const OCR_CACHE = 'gl-ocr-7.0.0';
 const DATA_CACHE = 'gl-data';
+// 3.9.1: MediaPipe (Gesichtserkennung, ca. 10 MB) in eigenem Speicher, der bei App-Updates bleibt –
+// vorher wurde es bei jedem Update neu geladen. Bei einer neuen MediaPipe-Version die Nummer erhöhen.
+const MP_CACHE = 'gl-mp-1';
+const MP_ASSETS = [
+  './vendor/mediapipe/vision_bundle.js',
+  './vendor/mediapipe/wasm/vision_wasm_internal.js',
+  './vendor/mediapipe/wasm/vision_wasm_internal.wasm',
+];
 
 const ASSETS = [
   './',
@@ -41,9 +49,6 @@ const ASSETS = [
   './js/prodsearch.js',
   './js/shared.js',
   './js/influence.js',
-  './vendor/mediapipe/vision_bundle.js',
-  './vendor/mediapipe/wasm/vision_wasm_internal.js',
-  './vendor/mediapipe/wasm/vision_wasm_internal.wasm',
   './vendor/zbar/zbar.js',
   './icons/icon-192.png',
   './icons/icon-512.png',
@@ -51,9 +56,14 @@ const ASSETS = [
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE).then((cache) => cache.addAll(ASSETS.map((u) => new Request(u, { cache: 'reload' }))))
-  );
+  event.waitUntil(Promise.all([
+    caches.open(CACHE).then((cache) => cache.addAll(ASSETS.map((u) => new Request(u, { cache: 'reload' })))),
+    // MediaPipe nur laden, wenn es noch nicht gespeichert ist (offline nutzbar, aber nicht bei jedem Update neu)
+    (async () => {
+      const mp = await caches.open(MP_CACHE);
+      for (const u of MP_ASSETS) if (!(await mp.match(u, { ignoreSearch: true }))) await mp.add(new Request(u, { cache: 'reload' }));
+    })(),
+  ]));
   // Kein skipWaiting hier: Die App übernimmt das Update selbst (3.8: sofort, mit „Update wird
   // geladen …“) und lädt dann neu – so laufen nie alte Seite und neue Dateien gemischt.
 });
@@ -67,7 +77,7 @@ self.addEventListener('activate', (event) => {
     for (const key of await caches.keys()) {
       // Nur alte App-Versionen löschen. Modell-Cache (gl-model-…) und Erkennung (gl-ort-…) bleiben,
       // außer eine ältere ONNX-Runtime-Version.
-      if ((key.startsWith('gl-app-') && key !== CACHE) || (key.startsWith('gl-ort-') && key !== ORT_CACHE) || (key.startsWith('gl-ocr-') && key !== OCR_CACHE)) await caches.delete(key);
+      if ((key.startsWith('gl-app-') && key !== CACHE) || (key.startsWith('gl-ort-') && key !== ORT_CACHE) || (key.startsWith('gl-ocr-') && key !== OCR_CACHE) || (key.startsWith('gl-mp-') && key !== MP_CACHE)) await caches.delete(key);
     }
     await self.clients.claim();
   })());
@@ -107,7 +117,8 @@ self.addEventListener('fetch', (event) => {
   // Erkennung (Version 3): ONNX Runtime Web erst bei Bedarf laden und dann behalten –
   // eigener Speicher, der bei App-Updates nicht gelöscht wird
   // Texterkennung (3.1) genauso: Tesseract.js erst bei Bedarf, dann behalten
-  const lazy = url.pathname.includes('/vendor/ort/') ? ORT_CACHE : url.pathname.includes('/vendor/tesseract/') ? OCR_CACHE : null;
+  const lazy = url.pathname.includes('/vendor/ort/') ? ORT_CACHE : url.pathname.includes('/vendor/tesseract/') ? OCR_CACHE
+    : url.pathname.includes('/vendor/mediapipe/') ? MP_CACHE : null;
   if (lazy) {
     event.respondWith((async () => {
       const cache = await caches.open(lazy);

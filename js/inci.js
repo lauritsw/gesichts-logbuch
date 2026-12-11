@@ -3,7 +3,7 @@
 // Auslöser von Kontaktallergien (Duftstoffe, bestimmte Konservierer) markieren.
 
 // Erhöhen, wenn sich die Erkennung ändert → gespeicherte Produkte werden neu eingeordnet
-export const INCI_VERSION = 2;
+export const INCI_VERSION = 3; // 3.9.1: Säuren in kleiner Menge (minor)
 
 export const TAG_LABELS = {
   wirkstoff: 'Wirkstoff',
@@ -310,7 +310,34 @@ export function normalizeIngredient(raw) {
   return { raw, name, key: keyOf(name), tags, group: activeGroup(name), conc };
 }
 
-export function parseIngredients(text) {
+// 3.9.1: Fruchtsäuren (AHA) und Salicylsäure stehen oft nur in kleiner Menge am Ende der Liste – als
+// pH-Regler oder Feuchthalter, nicht zum Peelen (z. B. Milchsäure nach den Konservierern). Solche
+// Einträge bekommen minor: true und zählen in den Auswertungen nicht als starker Wirkstoff.
+// Grundlage: In der EU stehen Inhaltsstoffe absteigend nach Menge, unter 1 % in beliebiger Reihenfolge
+// (VO 1223/2009 Art. 19). Alles nach einem Konservierer mit EU-Höchstmenge ≤ 1 % (z. B. Phenoxyethanol)
+// ist also höchstens 1 %. Ohne Angabe gilt eine Fruchtsäure außerdem erst unter den ersten 6 Stoffen als
+// Peeling-Wirkstoff. Eine eingetragene Konzentration geht immer vor (AHA ab 3 %, Salicylsäure ab 0,5 %).
+const ONE_PCT_MARKERS = new Set(['phenoxyethanol', 'potassiumsorbate', 'sorbicacid', 'chlorphenesin', 'dehydroaceticacid',
+  'sodiumdehydroacetate', 'benzylalcohol', 'methylparaben', 'ethylparaben', 'propylparaben', 'butylparaben',
+  'methylisothiazolinone', 'methylchloroisothiazolinone']);
+const concNum = (v) => { const n = parseFloat(String(v ?? '').replace(',', '.')); return Number.isFinite(n) ? n : null; };
+export function markMinorAcids(list, concentrations = {}) {
+  const marker = list.findIndex((i) => ONE_PCT_MARKERS.has(i.key));
+  list.forEach((ing, idx) => {
+    delete ing.minor;
+    const g = ing.group;
+    if (g !== 'Fruchtsäure (AHA)' && g !== 'Säure (BHA)') return;
+    const c = concNum(concentrations[ing.key] ?? ing.conc);
+    const afterMarker = marker >= 0 && idx > marker;
+    let minor;
+    if (c != null) minor = g === 'Säure (BHA)' ? c < 0.5 : c < 3;
+    else minor = g === 'Säure (BHA)' ? afterMarker : afterMarker || idx >= 6;
+    if (minor) ing.minor = true;
+  });
+  return list;
+}
+
+export function parseIngredients(text, concentrations = {}) {
   const seen = new Set();
   const list = [];
   for (const part of splitIngredients(text)) {
@@ -319,5 +346,5 @@ export function parseIngredients(text) {
     seen.add(ing.key);
     list.push(ing);
   }
-  return list;
+  return markMinorAcids(list, concentrations);
 }
