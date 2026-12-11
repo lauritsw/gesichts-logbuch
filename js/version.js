@@ -1,9 +1,16 @@
 // Bei jedem Update zusammen mit VERSION in sw.js erhöhen.
-export const APP_VERSION = '3.9.1';
+export const APP_VERSION = '3.9.2';
 
 // Neuerungen je Version – nach einem Update einmal angezeigt (neueste zuerst eintragen).
 // Sachlich und knapp formulieren, ohne persönliche Anrede.
 export const CHANGES = [
+  {
+    v: '3.9.2',
+    items: [
+      'Auswertung in vier Bereiche gegliedert: Pickel, Einflüsse, Rötung, Reizung – kürzere Texte, Einzelheiten zum Aufklappen, ohne Quellenangaben.',
+      '„Davor“ statt „Kurz vorher“ mit Zeitangabe: Beim Morgenfoto zählen nur Vorabend und Vortag, denn Waschen, Rasur und Morgenpflege kommen erst nach dem Foto.',
+    ],
+  },
   {
     v: '3.9.1',
     items: [

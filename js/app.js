@@ -17,7 +17,7 @@ import {
 } from './settings.js';
 import { buildBackup, shareOrDownload, restoreBackup } from './backup.js';
 import { APP_VERSION, CHANGES } from './version.js';
-import { classifyFeeling, firstUse, SOURCES } from './knowledge.js';
+import { classifyFeeling, firstUse } from './knowledge.js';
 import { MAP_VERSION, ZONE_LABELS, GRID } from './facemap.js';
 import { MARK_ITEMS, TYPE_SOURCES, itemFor, itemIcon, markerClass } from './types.js';
 
@@ -33,6 +33,7 @@ const state = {
   updateFound: false,
   pendingBackup: null,
   histLimit: 30,
+  anTab: 'pickel', // 3.9.2: Bereich der Auswertung
   persisted: null,
 };
 
@@ -156,12 +157,13 @@ const DRAFT_KEY = 'gl-produkt-entwurf';
 function lsGet(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch { return null; } }
 function lsSet(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch {} }
 function saveUi() {
-  lsSet(UI_KEY, { tab: state.tab, date: state.date, slot: state.slot, autoDate: state.autoDate, autoSlot: state.autoSlot, at: Date.now() });
+  lsSet(UI_KEY, { tab: state.tab, anTab: state.anTab, date: state.date, slot: state.slot, autoDate: state.autoDate, autoSlot: state.autoSlot, at: Date.now() });
 }
 function restoreUi() {
   const u = lsGet(UI_KEY);
   if (!u || !(Date.now() - u.at < 30 * 60000)) return; // nur wenn die App gerade erst weg war
   if (VIEWS[u.tab]) state.tab = u.tab;
+  if (u.anTab) state.anTab = u.anTab;
   if (u.autoDate === false && u.date) { state.date = u.date; state.autoDate = false; }
   if (u.autoSlot === false && u.slot) { state.slot = u.slot; state.autoSlot = false; }
 }
@@ -900,35 +902,30 @@ function zoneIrrText(z) {
 }
 
 // Mehr neue Pickel als üblich – mit starken Wirkstoffen davor und Einordnung
-function srcLinks(keys) {
-  return keys.map((k) => SOURCES[k]).filter(Boolean)
-    .map((x) => `<a href="${x.url}" target="_blank" rel="noopener">${esc(x.title.split(' – ')[0])}</a>`).join(', ');
-}
+// 3.9.2: kürzer, ohne Quellenangaben
 function flareAssessText(ev) {
   const a = ev.assessment;
   if (!a) return '';
   const label = ev.strong.map((g) => g.label).join(' und ');
   let t;
   if (a.kind === 'reizung') {
-    t = `Hinweise auf gereizte Haut bzw. geschwächte Hautbarriere: ${a.signs.join('; ')}. `
-      + 'Wahrscheinlich kommen die Pickel von der Reizung – nicht von der übrigen Pflege wie Cremes oder Ölen. '
-      + (a.irritants.length ? `Mögliche Reizquellen: ${a.irritants.join(', ')}. ` : 'Eine Reizquelle (z. B. Rasur, Peeling, neues Produkt) ist nicht eingetragen. ')
-      + 'Laut AAD kann jede Reizung der Haut mehr Pickel bringen.';
+    t = `Zeichen gereizter Haut: ${a.signs.join('; ')}. Die Pickel kommen dann eher von der Reizung als von der übrigen Pflege.`
+      + (a.irritants.length ? ` Mögliche Auslöser: ${a.irritants.join(', ')}.` : '');
   } else if (a.kind === 'anfang') {
-    t = `${a.group} erst seit ${a.days} Tag${a.days === 1 ? '' : 'en'}: In den ersten Wochen kann Akne erst schlechter werden („Purging“) – meist an den üblichen Stellen und nach 4–6 Wochen vorbei. Kommen Rötung, Brennen oder Pickel an neuen Stellen dazu, spricht das eher für gereizte Haut.`;
+    t = `${a.group} erst seit ${a.days} Tag${a.days === 1 ? '' : 'en'} – in den ersten 4–6 Wochen kann es erst schlechter werden („Purging“).`;
   } else {
-    t = `Keine Rötung oder Reizung erfasst. Möglich ist es trotzdem: Laut AAD kann jede Reizung der Haut mehr Pickel bringen. Ob es an ${label} liegt, zeigt die Auswertung, wenn es sich wiederholt.`;
+    t = `Keine Reizung erfasst. Ob es an ${label} liegt, zeigt sich, wenn es sich wiederholt.`;
   }
   if (a.load) t += ` Dazu: ${a.load}.`;
-  return `${esc(t)} <span class="muted">Quellen: ${srcLinks(a.sources)}</span>`;
+  return esc(t);
 }
-function flareHtml(ev) {
-  let h = `<strong>Mehr neue Pickel als üblich:</strong> ${ev.n} neu markiert, üblich wären etwa ${fmtNum(ev.expected)}${ev.mixed ? ' (Vergleich noch ungenau)' : ''}.`;
+function flareHtml(ev, { title = true } = {}) {
+  let h = `${title ? '<strong>Mehr neue Pickel als üblich:</strong> ' : ''}${ev.n} neu markiert, üblich wären etwa ${fmtNum(ev.expected)}${ev.mixed ? ' (Vergleich noch ungenau)' : ''}.`;
   if (ev.strong.length) {
-    h += `<br><span class="small">In den 48 Stunden davor: ${ev.strong.map((g) => `${esc(g.label)}${g.products.length ? ` aus ${esc(g.products.map((p) => `„${p}“`).join(', '))}` : ''} – ${esc(g.uses.join(', '))}`).join('; ')}</span>`;
+    h += `<br><span class="small">Davor (48 Std.): ${ev.strong.map((g) => `${esc(g.label)}${g.products.length ? ` aus ${esc(g.products.map((p) => `„${p}“`).join(', '))}` : ''} ${esc(g.uses.join(', '))}`).join(' · ')}</span>`;
   }
   if (ev.assessment) h += `<br><span class="small">${flareAssessText(ev)}</span>`;
-  else if (ev.others.length) h += `<br><span class="small">Kurz vorher: ${esc(ev.others.join(', '))}</span>`;
+  else if (ev.others.length) h += `<br><span class="small">Davor: ${esc(ev.others.join(', '))}</span>`;
   return h;
 }
 
@@ -1082,7 +1079,7 @@ async function mapCardHtml(date, slot, photos, ctx) {
     status = `<p class="hint">Grundton wird gelernt: ${ir.have + 1} von ${ir.need + 1} ${slot === 'morgen' ? 'Morgen' : 'Abend'}karten. Ab der ${ir.need + 1}. zeigt die App, wo die Haut röter ist als üblich.</p>`;
   } else if (ir.zones.length) {
     const causes = an.causesBefore(map, ctx);
-    status = `<div class="alert"><strong>Röter als üblich:</strong> ${ir.zones.map(zoneIrrText).join(', ')}${causes.length ? `<br><span class="small">Kurz vorher: ${esc(causes.join(', '))}</span>` : ''}</div>`;
+    status = `<div class="alert"><strong>Röter als üblich:</strong> ${ir.zones.map(zoneIrrText).join(', ')}${causes.length ? `<br><span class="small">Davor – ${esc(an.causesText(causes))}</span>` : ''}</div>`;
   } else {
     status = `<p class="hint">Rötung im üblichen Bereich.</p>`;
   }
@@ -1311,26 +1308,33 @@ async function openMapViewer(startSid) {
 }
 
 // ---------------------------------------------------------------------------
-// AUSWERTUNG (Version 2)
+// AUSWERTUNG – 3.9.2: in vier Bereiche gegliedert (Pickel, Einflüsse, Rötung, Reizung), weniger Text,
+// Einzelheiten zum Aufklappen, keine Quellenangaben
 // ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-// 3.9: Einflussfaktoren auf neue Pickel
-// ---------------------------------------------------------------------------
+const AN_TABS = { pickel: 'Pickel', einfluss: 'Einflüsse', roetung: 'Rötung', reizung: 'Reizung' };
+actions['an-tab'] = (el) => { state.anTab = el.dataset.v; render({ keepScroll: false }); };
+const LEGEND = '<p class="legend"><b>Tendenz</b> = erster Hinweis · <b>belastbar</b> = ab 4 Wochen Daten · Zusammenhänge, keine Beweise</p>';
+
+// Einflüsse: Zeitfenster je Faktor (lang für die Einzelheiten, kurz für die Hauptzeile)
 const INF_WIN = {
+  // 3.9.1: Rasur, Sport und Zucker zählen für den Tag (Morgenfoto bis Abendfoto)
   tag: {
-    // 3.9.1: Rasur, Sport und Zucker zählen für den Tag (Morgenfoto bis Abendfoto); vorher Sport/Zucker über Nacht
-    rasur: { morgen: 'Rasur → bis zum Abendfoto', later: 'Rasur in den 1½ Tagen davor' },
-    sport: { morgen: 'Sport → bis zum Abendfoto', later: 'Sport in den 1½ Tagen davor' },
-    zucker: { morgen: 'Viel statt wenig Zucker → bis zum Abendfoto', later: 'Viel Zucker in den 1½ Tagen davor' },
+    rasur: { morgen: 'Am selben Tag (bis zum Abendfoto)', later: 'In den 1½ Tagen danach' },
+    sport: { morgen: 'Am selben Tag (bis zum Abendfoto)', later: 'In den 1½ Tagen danach' },
+    zucker: { morgen: 'Am selben Tag (bis zum Abendfoto)', later: 'In den 1½ Tagen danach' },
   },
-  pflege: { morgen: 'Morgens benutzt → bis zum Abendfoto', abend: 'Abends benutzt → über Nacht', later: 'In den 1½ Tagen davor benutzt' },
+  pflege: { morgen: 'Morgens benutzt → bis zum Abendfoto', abend: 'Abends benutzt → über Nacht', later: 'In den 1½ Tagen danach' },
+};
+const INF_SHORT = {
+  tag: { morgen: 'am selben Tag', later: 'in den 1½ Tagen danach' },
+  pflege: { morgen: 'wenn morgens benutzt (bis abends)', abend: 'wenn abends benutzt (über Nacht)', later: 'in den 1½ Tagen danach' },
 };
 function infPct(r) { return r >= 1 ? `${Math.round((r - 1) * 100)} % mehr` : `${Math.round((1 - r) * 100)} % weniger`; }
 function infSigned(r) { return r >= 1 ? `+${Math.round((r - 1) * 100)} %` : `−${Math.round((1 - r) * 100)} %`; }
 function infLine(label, x) {
   if (!x) return '';
   const sig = x.verdict === 'mehr' || x.verdict === 'weniger';
-  const txt = sig ? `${infPct(x.rr)} neue Pickel` : x.verdict === 'kaum' ? 'kein Einfluss erkennbar' : 'noch kein deutlicher Unterschied';
+  const txt = sig ? `${infPct(x.rr)} neue Pickel` : x.verdict === 'kaum' ? 'kein Einfluss erkennbar' : 'noch unklar';
   return `<div class="infl ${sig ? `sig ${x.verdict}` : ''}"><span>${esc(label)}</span><b>${txt}</b></div>
     <div class="reason">wahrscheinlich ${infSigned(x.lo)} bis ${infSigned(x.hi)}</div>`;
 }
@@ -1341,35 +1345,40 @@ async function influenceHtml(rep, photos, products) {
   const suggestions = await db.getAll('suggestions');
   const inf = influenceReport({ sessions: L.sessions, days: L.days, photos, pimples: L.pimples, suggestions, products, maps: L.maps, settings: state.settings });
   let h = `<section class="card"><div class="card-head"><div class="card-title">Was mit neuen Pickeln zusammenhängt</div>
-    <div class="card-sub">${inf.nIntervals} Zeiträume${inf.span ? ` · ${inf.span} Tage` : ''}</div></div>`;
+    <div class="card-sub">${inf.span ? `${inf.span} Tage` : ''}</div></div>`;
   if (inf.status === 'wenig') {
-    h += `<p class="hint">Noch zu wenig Daten: ${inf.nIntervals} von ${MIN_INTERVALS} Zeiträumen. Ein Zeitraum reicht von einer Fotoserie bis zur nächsten (höchstens 2 Tage Abstand).</p>`;
+    h += `<p class="hint">Noch zu wenig Daten: ${inf.nIntervals} von ${MIN_INTERVALS} Zeiträumen zwischen zwei Fotoserien.</p>`;
   } else {
     const firstUseMap = kn.firstUse(L.sessions);
     const lastDate = L.maps.map((m) => m.date).sort().at(-1);
     for (const r of inf.rows) {
-      const win = r.kind === 'tag' ? INF_WIN.tag[r.id] : INF_WIN.pflege;
-      const label = r.kind === 'reinigung' ? `${r.label} (statt nur Wasser)` : r.label;
-      const allKaum = [r.morgen, r.abend, r.later].filter(Boolean).every((x) => x.verdict === 'kaum');
-      const badge = r.status ? statusBadge(r.status) : `<span class="muted small">${allKaum ? 'kein Einfluss erkennbar' : 'noch offen'}</span>`;
-      h += `<div class="res-row"><div class="res-main"><span>${esc(label)}</span>${badge}</div>
-        ${infLine(win.morgen, r.morgen)}${infLine(win.abend, r.abend)}${infLine(win.later, r.later)}`;
+      const kind = r.kind === 'tag' ? 'tag' : 'pflege';
+      const win = kind === 'tag' ? INF_WIN.tag[r.id] : INF_WIN.pflege;
+      const label = r.kind === 'reinigung' ? `${r.label} statt nur Wasser` : r.label;
+      const wins = ['morgen', 'abend', 'later'].filter((w) => r[w]);
+      const sigW = wins.filter((w) => r[w].verdict === 'mehr' || r[w].verdict === 'weniger');
+      const allKaum = wins.every((w) => r[w].verdict === 'kaum');
+      const badge = r.status ? statusBadge(r.status) : `<span class="muted small">${allKaum ? 'kein Einfluss' : 'noch offen'}</span>`;
+      const main = sigW.map((w) => `<div class="infl-main ${r[w].verdict}">${infPct(r[w].rr)} neue Pickel ${esc(INF_SHORT[kind][w])}</div>`).join('');
       const notes = [];
       if (r.together) notes.push('fast immer zusammen benutzt – einzeln nicht trennbar');
       const retinoid = r.product?.ingredients?.some((i) => activeGroup(i.name) === 'Retinoid');
       const first = r.product && firstUseMap.get(r.product.id);
-      if (retinoid && first && lastDate && dayDiff(first, lastDate) <= 42 && [r.morgen, r.abend, r.later].some((x) => x?.verdict === 'mehr')) {
-        notes.push(`Retinoid seit ${dayDiff(first, lastDate)} Tagen – mehr Pickel in den ersten Wochen sind bekannt (Anfangsphase, <a href="${kn.SOURCES.purging.url}" target="_blank" rel="noopener">Quelle</a>)`);
+      if (retinoid && first && lastDate && dayDiff(first, lastDate) <= 42 && sigW.some((w) => r[w].verdict === 'mehr')) {
+        notes.push(`Retinoid erst seit ${dayDiff(first, lastDate)} Tagen – in den ersten Wochen kann es erst schlechter werden`);
       }
-      notes.push(`${r.kind === 'tag' ? 'vorgekommen' : 'benutzt'} in ${r.nExp} Zeitabschnitten, ohne in ${r.nNot}`);
-      h += `<div class="reason">${notes.join(' · ')}</div></div>`;
+      notes.push(`${r.kind === 'tag' ? 'an' : 'benutzt in'} ${r.nExp} Zeiträumen, ohne in ${r.nNot}`);
+      h += `<details class="fold res-row"><summary><div class="res-main"><span>${esc(label)}</span>${badge}</div>${main}</summary>
+        <div class="fold-body">${wins.map((w) => infLine(win[w], r[w])).join('')}<div class="reason">${notes.join(' · ')}</div></div></details>`;
     }
     if (inf.skipped.length) {
-      h += `<div class="res-row"><div class="res-main"><span>Noch nicht auswertbar</span></div>
-        <div class="reason">${inf.skipped.map((x) => `${esc(x.kind === 'reinigung' ? `${x.label} (statt nur Wasser)` : x.label)}: ${esc(x.why)}`).join('<br>')}</div></div>`;
+      h += `<details class="fold res-row"><summary><div class="res-main"><span>Noch nicht auswertbar</span><span class="muted small">${inf.skipped.length}</span></div></summary>
+        <div class="fold-body reason">${inf.skipped.map((x) => `${esc(x.kind === 'reinigung' ? `${x.label} statt nur Wasser` : x.label)}: ${esc(x.why)}`).join('<br>')}</div></details>`;
     }
   }
-  h += `<p class="hint small" style="margin-top:8px">Gezählt werden die bei jeder Fotoserie neu markierten Pickel, getrennt nach Tag (Morgenfoto bis Abendfoto) und Nacht. Morgenpflege, Rasur, Sport und Zucker zählen für den Tag, die Abendpflege für die Nacht. Serien mit offenen Vorschlägen zählen erst, wenn sie geprüft sind; die Pickel der ersten geprüften Serie gelten als Ausgangsstand, nicht als neu. Fehlt eine Fotoserie, zählt der nächste Zeitraum entsprechend länger. Nicht eingetragene Pflege oder Tageswerte gelten als unbekannt, nicht als „nichts“. Alle Faktoren werden gemeinsam betrachtet; was fast immer zusammen vorkommt, lässt sich nicht trennen. Ein allgemeiner Trend über die Wochen wird herausgerechnet. <strong>Tendenz</strong> = erster Hinweis, <strong>belastbar</strong> = mind. 8 Zeitabschnitte mit und ohne über 4 Wochen. Zusammenhänge sind keine Beweise.</p></section>`;
+  h += `<details class="fold"><summary class="small muted">So wird gerechnet</summary><div class="fold-body hint small">
+    Gezählt werden die neu markierten Pickel je Fotoserie, getrennt nach Tag (Morgen- bis Abendfoto) und Nacht. Morgenpflege, Rasur, Sport und Zucker zählen für den Tag, die Abendpflege für die Nacht. Alles wird gemeinsam betrachtet; ein allgemeiner Trend wird herausgerechnet. Serien mit offenen Vorschlägen zählen erst nach dem Prüfen, die erste geprüfte Serie ist der Ausgangsstand. Fehlende Einträge gelten als unbekannt, nicht als „nichts“.</div></details>`;
+  h += LEGEND + `</section>`;
   return h;
 }
 
@@ -1379,8 +1388,6 @@ function statusBadge(st) {
 function pctText(r, more, less) {
   const v = Math.abs(r.pct);
   if (v < 0.5) return r.refKind === 'weeks' ? 'praktisch unverändert seit 4 Wochen' : `praktisch unverändert seit dem Anfang (${r.refRange})`;
-  // 3.9.1: Schließt der Bereich „keine Änderung“ ein, ist der Unterschied nicht deutlich (vorher stand
-  // dann trotzdem z. B. „3 % röter“ – mit „belastbar“ daneben wirkte das wie eine sichere Änderung)
   if (r.lo <= 0 && r.hi >= 0) return r.refKind === 'weeks' ? 'kein deutlicher Unterschied zu vor 4 Wochen' : `kein deutlicher Unterschied zum Anfang (${r.refRange})`;
   const ref = r.refKind === 'weeks' ? 'als vor 4 Wochen' : `als am Anfang (${r.refRange})`;
   return `${fmtNum(v, 0)} % ${r.pct < 0 ? less : more} ${ref}`;
@@ -1391,8 +1398,9 @@ function signed(x) {
 }
 function rangeText(r) {
   const lo = Math.min(r.lo, r.hi), hi = Math.max(r.lo, r.hi);
-  return `wahrscheinlich zwischen ${signed(lo)} und ${signed(hi)} %`;
+  return `wahrscheinlich ${signed(lo)} bis ${signed(hi)} %`;
 }
+const tile = (big, label, extra = '') => `<div class="tile"><b>${big}</b><span>${label}</span>${extra}</div>`;
 
 VIEWS.auswertung = async () => {
   const an = await import('./analysis.js');
@@ -1409,108 +1417,104 @@ VIEWS.auswertung = async () => {
   const next = todo.find((x) => !MAP_FAILED.has(x));
   if (next) kickMap(next);
 
+  const tab = AN_TABS[state.anTab] ? state.anTab : 'pickel';
   const rep = await an.computeReport();
   const [products, sessions, feelings] = await Promise.all([db.getAll('products'), db.getAll('sessions'), db.getAll('feelings')]);
-  const productsById = new Map(products.map((p) => [p.id, p]));
-  const ctx = { productsById, firstUseMap: kn.firstUse(sessions), feelings };
-  const classified = new Map(feelings.map((f) => [f.id, kn.classifyFeeling(f, ctx)]));
-  const sus = kn.ingredientSuspicion({ products, sessions, feelings, classified });
 
   let h = `<h1 class="page-title">Auswertung</h1>
-    <p class="hint"><strong>Tendenz</strong> = früher Hinweis, noch unsicher. <strong>Belastbar</strong> = ab 4 Wochen Daten. Alle Angaben sind Zusammenhänge, keine Ursachen.</p>`;
+    <div class="seg big an-tabs">${Object.entries(AN_TABS).map(([k, l]) => `<button data-action="an-tab" data-v="${k}" class="${k === tab ? 'on' : ''}">${l}</button>`).join('')}</div>`;
   if (todo.length) h += `<div class="banner">Noch ${todo.length} Gesichtskarte${todo.length > 1 ? 'n' : ''} in Arbeit – die Zahlen ergänzen sich gleich.</div>`;
-
-  // Rötung je Zone
-  h += `<section class="card"><div class="card-head"><div class="card-title">Rötung</div><div class="card-sub">Morgenfotos · ${esc(an.METRIC_LABEL[rep.metric])}</div></div>`;
-  if (!rep.nMornings) h += `<p class="hint">Noch keine Morgenkarte. Die Rötung wird aus den Morgenfotos gemessen, weil die Haut dann am ruhigsten ist.</p>`;
-  else {
-    h += Object.entries(rep.redness).map(([z, r]) => {
-      if (r.status === 'wenig') return `<div class="res-row"><div class="res-main"><span>${esc(ZONE_LABELS[z])}</span><span class="muted">noch zu wenig Daten</span></div><div class="reason">${r.have} von ${r.need} Morgenkarten</div></div>`;
-      return `<div class="res-row"><div class="res-main"><span>${esc(ZONE_LABELS[z])}</span>${statusBadge(r.status)}</div>
-        <div>${esc(pctText(r, 'röter', 'weniger rot'))}</div>
-        <div class="reason">${rangeText(r)} · Messtage: ${r.nBefore} vorher, ${r.nAfter} jetzt</div></div>`;
-    }).join('');
-  }
-  h += `</section>`;
-
-  // Pickel
   const P = rep.pimples;
-  h += `<section class="card"><div class="card-head"><div class="card-title">Pickel</div><div class="card-sub">${P.total} markiert</div></div>`;
-  if (!P.total) h += `<p class="hint">Noch keine Pickel markiert. Unter „Heute“ die Gesichtskarte antippen und ein Symbol aus der Leiste auf die Stelle ziehen.</p>`;
-  else {
-    h += `<div class="res-row"><div class="res-main"><span>Gerade aktiv</span><span>${P.active}</span></div></div>`;
-    h += `<div class="res-row"><div class="res-main"><span>Neu in den letzten 7 Tagen</span><span>${P.lastWeek}</span></div>
-      <div class="reason">${P.before != null ? `vorher im Schnitt ${fmtNum(P.before)} pro Woche` : 'Vergleich ab der zweiten Woche'}</div></div>`;
-    if (P.heal) h += `<div class="res-row"><div class="res-main"><span>Abheildauer</span>${statusBadge(P.heal.status)}</div>
-      <div>im Schnitt ${fmtNum(P.heal.mean)} Tage</div><div class="reason">wahrscheinlich ${fmtNum(P.heal.lo)}–${fmtNum(P.heal.hi)} Tage · ${P.heal.n} abgeheilte Pickel</div></div>`;
-    const zs = Object.entries(P.zones).sort((a, b) => b[1] - a[1]);
-    if (zs.length) h += `<div class="res-row"><div class="res-main"><span>Wo am häufigsten</span></div><div class="reason">${zs.map(([z, n]) => `${esc(ZONE_LABELS[z])} ${n}`).join(' · ')}</div></div>`;
-  }
-  h += `</section>`;
 
-  // Automatische Erkennung: wie oft lag sie richtig?
-  if (state.settings.detect !== false) {
-    const st = await (await import('./suggest.js')).suggestionStats();
-    const row = (label, o) => {
-      const n = o.ja + o.anders + o.nein;
-      if (!n) return `<div class="res-row"><div class="res-main"><span>${label}</span><span class="muted">noch keine geprüft</span></div></div>`;
-      return `<div class="res-row"><div class="res-main"><span>${label}</span><span>${fmtNum(o.ja / n * 100, 0)} % richtig</span></div>
-        <div class="reason">${n} geprüft: ${o.ja} richtig, ${o.anders} war etwas anderes, ${o.nein} war nichts</div></div>`;
-    };
-    h += `<section class="card"><div class="card-head"><div class="card-title">Automatische Erkennung</div><div class="card-sub">deine Antworten</div></div>
-      ${row('Pickel-Vorschläge', st.pickel)}${row('Pickelmal-Vorschläge', st.pickelmal)}
-      ${st.offen ? `<p class="hint small">${st.offen} Vorschl${st.offen === 1 ? 'ag ist' : 'äge sind'} noch offen.</p>` : ''}
-      <p class="hint small">Übersehene Pickel markierst du wie bisher selbst auf der Karte. Mit deinen Antworten lässt sich das Modell später nachtrainieren.</p>
-    </section>`;
-  }
-
-  // 3.9: Einflussfaktoren auf neue Pickel (alle Faktoren gemeinsam, morgens/abends getrennt)
-  h += await influenceHtml(rep, photos, products);
-
-  // Tage mit deutlich mehr neuen Pickeln (Schub) mit Einordnung
-  const S = rep.strong;
-  if (S.flares.length) {
-    h += `<section class="card"><div class="card-head"><div class="card-title">Fotoserien mit deutlich mehr neuen Pickeln</div><div class="card-sub">letzte 4 Wochen</div></div>`;
-    h += S.flares.map((ev) => `<div class="res-row"><div class="res-main"><span>${esc(fmtDayShort(ev.date))} ${esc(SLOT_LABEL[ev.slot] || '')}</span></div><div class="small">${flareHtml(ev)}</div></div>`).join('');
-    h += `<p class="hint small" style="margin-top:8px">Zeigt die Haut dabei Zeichen von Reizung (Rötung über dem Grundton, Brennen, Spannen, Trockenheit oder Pickel an ungewohnten Stellen), werden die Pickel der Reizung zugeordnet und nicht der übrigen Pflege.</p></section>`;
-  }
-
-  // Pickelmale
-  h += `<section class="card"><div class="card-head"><div class="card-title">Pickelmale</div><div class="card-sub">gemessen auf Morgenkarten</div></div>
-    <div class="res-row"><div class="res-main"><span>Sichtbar</span><span>${Object.keys(P.marks).length ? Object.entries(P.marks).map(([t, n]) => `${n} ${esc(t)}`).join(' · ') : 'keine'}</span></div></div>`;
-  if (P.fade) h += `<div class="res-row"><div class="res-main"><span>Verblassdauer</span>${statusBadge(P.fade.status)}</div>
-    <div>im Schnitt ${fmtNum(P.fade.mean)} Tage</div><div class="reason">wahrscheinlich ${fmtNum(P.fade.lo)}–${fmtNum(P.fade.hi)} Tage · ${P.fade.n} verblasste Male</div></div>`;
-  else if (!P.heal) h += `<p class="hint" style="margin-top:8px">Sobald ein markierter Pickel als abgeheilt eingetragen ist, misst die App, ob ein rotes oder braunes Mal bleibt und wie schnell es verblasst.</p>`;
-  else h += `<p class="hint" style="margin-top:8px">Noch kein Mal verblasst – die Verblassdauer erscheint, sobald das erste verschwunden ist.</p>`;
-  h += `</section>`;
-
-  // Hautreizung
-  h += `<section class="card"><div class="card-head"><div class="card-title">Hautreizung</div><div class="card-sub">letzte 14 Tage</div></div>`;
-  if (!rep.events.length) h += `<p class="hint">Keine Rötung deutlich über deinem Grundton${rep.nMaps < 5 ? ' – der Grundton braucht noch ein paar Karten' : ''}.</p>`;
-  else h += rep.events.map((ev) => `<div class="res-row"><div class="res-main"><span>${esc(fmtDayShort(ev.map.date))} ${esc(SLOT_LABEL[ev.map.slot])}</span></div>
-    <div>${ev.zones.map(zoneIrrText).join(', ')}</div>
-    <div class="reason">${ev.causes.length ? `Kurz vorher: ${esc(ev.causes.join(', '))}` : 'Keine Rasur oder Pflege kurz vorher eingetragen'}</div></div>`).join('');
-  h += `</section>`;
-
-  // Inhaltsstoff-Verdacht
-  h += `<section class="card"><div class="card-head"><div class="card-title">Inhaltsstoff-Verdacht</div></div>`;
-  if (sus.status === 'none') h += `<p class="hint">Noch keine Reizung eingetragen, die über die erwarteten Reaktionen eines Wirkstoffs hinausgeht.</p>`;
-  else {
-    h += `<p class="hint">Reizung nach: ${esc(sus.irritated.join(', '))}${sus.tolerated.length ? ` · gut vertragen: ${esc(sus.tolerated.join(', '))}` : ''}</p>`;
-    if (sus.status === 'suspects') {
-      h += sus.suspects.map((x, i) => `<div class="res-row"><div class="res-main"><span>${i === 0 ? 'Erster Verdacht: ' : ''}${esc(x.ing.name)}</span></div>${x.why ? `<div class="reason">${esc(x.why)}</div>` : ''}</div>`).join('');
-      h += `<p class="hint small" style="margin-top:8px">${sus.weak ? 'Bisher nur ein gereiztes Produkt und kein gut vertragenes zum Vergleich – der Verdacht ist noch schwach. ' : ''}Zum Prüfen ein Produkt ohne ${esc(sus.suspects[0].ing.name)} ausprobieren. <a href="${kn.SOURCES.goossens.url}" target="_blank" rel="noopener">Quelle</a></p>`;
-    } else {
-      h += `<p class="hint">Kein Inhaltsstoff steckt in allen gereizten Produkten und fehlt zugleich in den gut vertragenen.</p>`;
+  if (tab === 'pickel') {
+    h += `<section class="card"><div class="card-head"><div class="card-title">Pickel</div><div class="card-sub">${P.total} markiert</div></div>`;
+    if (!P.total) h += `<p class="hint">Noch keine Pickel markiert. Unter „Heute“ die Gesichtskarte antippen und ein Symbol auf die Stelle ziehen.</p>`;
+    else {
+      h += `<div class="tiles">
+        ${tile(P.active, 'gerade aktiv')}
+        ${tile(P.lastWeek, 'neu in 7 Tagen', P.before != null ? `<small>sonst ${fmtNum(P.before)} pro Woche</small>` : '')}
+        ${tile(P.heal ? `${fmtNum(P.heal.mean)} Tage` : '–', 'bis abgeheilt', P.heal ? `<small>${fmtNum(P.heal.lo)}–${fmtNum(P.heal.hi)} Tage · ${statusBadge(P.heal.status)}</small>` : '<small>noch keiner abgeheilt</small>')}
+        ${tile(P.fade ? `${fmtNum(P.fade.mean)} Tage` : '–', 'bis Mal verblasst', P.fade ? `<small>${fmtNum(P.fade.lo)}–${fmtNum(P.fade.hi)} Tage · ${statusBadge(P.fade.status)}</small>` : '<small>noch keins verblasst</small>')}
+      </div>`;
+      const zs = Object.entries(P.zones).sort((a, b) => b[1] - a[1]);
+      if (zs.length) {
+        const mx = zs[0][1];
+        h += `<div class="sub-title">Wo am häufigsten</div><div class="zbars">${zs.map(([z, n]) => `<div class="zbar"><span>${esc(ZONE_LABELS[z])}</span><i><em style="width:${Math.max(4, n / mx * 100)}%"></em></i><b>${n}</b></div>`).join('')}</div>`;
+      }
+      const mk = Object.entries(P.marks);
+      h += `<div class="sub-title">Pickelmale sichtbar</div><p class="hint" style="margin:0">${mk.length ? mk.map(([t, n]) => `${n} ${esc(t)}`).join(' · ') : 'keine'}</p>`;
+    }
+    h += `</section>`;
+    if (state.settings.detect !== false) {
+      const st = await (await import('./suggest.js')).suggestionStats();
+      const row = (label, o) => {
+        const n = o.ja + o.anders + o.nein;
+        return `<div class="res-row"><div class="res-main"><span>${label}</span><span>${n ? `${fmtNum(o.ja / n * 100, 0)} % richtig` : '<span class="muted">noch keine geprüft</span>'}</span></div>
+          ${n ? `<div class="reason">${n} geprüft · ${o.anders} war etwas anderes · ${o.nein} war nichts</div>` : ''}</div>`;
+      };
+      h += `<section class="card"><div class="card-head"><div class="card-title">Automatische Erkennung</div>${st.offen ? `<div class="card-sub">${st.offen} offen</div>` : ''}</div>
+        ${row('Pickel-Vorschläge', st.pickel)}${row('Pickelmal-Vorschläge', st.pickelmal)}</section>`;
     }
   }
-  h += `</section>`;
 
-  if (rep.rosacea) {
-    h += `<div class="banner warm"><strong>Grundton auf Nase und Wangen steigt</strong>Seit Wochen dauerhaft röter (+${fmtNum(rep.rosacea.delta)} a*). Dauerhafte Rötung dort und sichtbare Äderchen gehören zu den Anzeichen von Rosazea – lass das hautärztlich anschauen. <a href="https://www.aad.org/public/diseases/rosacea/what-is/symptoms" target="_blank" rel="noopener">Quelle</a></div>`;
+  if (tab === 'einfluss') h += await influenceHtml(rep, photos, products);
+
+  if (tab === 'roetung') {
+    h += `<section class="card"><div class="card-head"><div class="card-title">Rötung</div><div class="card-sub">Morgenfotos</div></div>`;
+    if (!rep.nMornings) h += `<p class="hint">Noch keine Morgenkarte – gemessen wird morgens, weil die Haut dann am ruhigsten ist.</p>`;
+    else {
+      h += Object.entries(rep.redness).map(([z, r]) => {
+        if (r.status === 'wenig') return `<div class="res-row"><div class="res-main"><span>${esc(ZONE_LABELS[z])}</span><span class="muted small">noch ${r.have} von ${r.need} Karten</span></div></div>`;
+        const clear = Math.abs(r.pct) >= 0.5 && !(r.lo <= 0 && r.hi >= 0);
+        const weeks = r.refKind === 'weeks';
+        if (!clear) return `<div class="res-row"><div class="res-main"><span>${esc(ZONE_LABELS[z])}</span><span class="muted">–</span></div><div class="reason">kein deutlicher Unterschied ${weeks ? 'zu vor 4 Wochen' : `zum Anfang (${r.refRange})`}</div></div>`;
+        const ref = weeks ? 'vor 4 Wochen' : `am Anfang (${r.refRange})`;
+        return `<div class="res-row"><div class="res-main"><span>${esc(ZONE_LABELS[z])}</span><span class="val">${statusBadge(r.status)} <b>${r.pct > 0 ? '+' : '−'}${fmtNum(Math.abs(r.pct), 0)} %</b></span></div>
+          <div class="reason">${r.pct > 0 ? 'röter' : 'weniger rot'} als ${ref} · ${rangeText(r)}</div></div>`;
+      }).join('');
+      h += LEGEND;
+    }
+    h += `</section>`;
+    if (rep.rosacea) {
+      h += `<div class="banner warm"><strong>Nase und Wangen seit Wochen röter</strong>Dauerhafte Rötung dort und sichtbare Äderchen können auf Rosazea hindeuten – lass das hautärztlich anschauen.</div>`;
+    }
+  }
+
+  if (tab === 'reizung') {
+    h += `<section class="card"><div class="card-head"><div class="card-title">Röter als üblich</div><div class="card-sub">letzte 14 Tage</div></div>`;
+    if (!rep.events.length) h += `<p class="hint">Keine Rötung deutlich über deinem Grundton${rep.nMaps < 5 ? ' – der Grundton braucht noch ein paar Karten' : ''}.</p>`;
+    else h += rep.events.map((ev) => `<div class="res-row"><div class="res-main"><span>${esc(fmtDayShort(ev.map.date))} ${esc(SLOT_LABEL[ev.map.slot])}</span></div>
+      <div>${ev.zones.map(zoneIrrText).join(', ')}</div>
+      <div class="reason">${ev.causes.length ? `Davor – ${esc(an.causesText(ev.causes))}` : 'Davor nichts eingetragen'}</div></div>`).join('');
+    h += `</section>`;
+
+    const S = rep.strong;
+    h += `<section class="card"><div class="card-head"><div class="card-title">Mehr neue Pickel als üblich</div><div class="card-sub">letzte 4 Wochen</div></div>`;
+    if (!S.flares.length) h += `<p class="hint">Keine Fotoserie mit deutlich mehr neuen Pickeln.</p>`;
+    else h += S.flares.map((ev) => `<div class="res-row"><div class="res-main"><span>${esc(fmtDayShort(ev.date))} ${esc(SLOT_LABEL[ev.slot] || '')}</span></div><div class="small">${flareHtml(ev, { title: false })}</div></div>`).join('');
+    h += `</section>`;
+
+    const productsById = new Map(products.map((p) => [p.id, p]));
+    const ctx = { productsById, firstUseMap: kn.firstUse(sessions), feelings };
+    const classified = new Map(feelings.map((f) => [f.id, kn.classifyFeeling(f, ctx)]));
+    const sus = kn.ingredientSuspicion({ products, sessions, feelings, classified });
+    h += `<section class="card"><div class="card-head"><div class="card-title">Inhaltsstoff-Verdacht</div></div>`;
+    if (sus.status === 'none') h += `<p class="hint">Noch keine Reizung eingetragen, die über die bekannten Reaktionen eines Wirkstoffs hinausgeht.</p>`;
+    else {
+      h += `<div class="res-row"><div class="res-main"><span>Reizung nach</span></div><div class="reason">${esc(sus.irritated.join(', '))}</div></div>`;
+      if (sus.tolerated.length) h += `<div class="res-row"><div class="res-main"><span>Gut vertragen</span></div><div class="reason">${esc(sus.tolerated.join(', '))}</div></div>`;
+      if (sus.status === 'suspects') {
+        h += `<div class="res-row"><div class="res-main"><span>Verdacht</span><b>${esc(sus.suspects.map((x) => x.ing.name).join(', '))}</b></div>
+          <div class="reason">${sus.weak ? 'Noch schwach (nur ein gereiztes Produkt). ' : ''}Zum Prüfen ein Produkt ohne ${esc(sus.suspects[0].ing.name)} ausprobieren.</div></div>`;
+      } else {
+        h += `<p class="hint small">Kein Inhaltsstoff steckt in allen gereizten Produkten und fehlt in den gut vertragenen.</p>`;
+      }
+    }
+    h += `</section>`;
   }
   return h;
 };
+
 
 // ---------------------------------------------------------------------------
 // VERLAUF

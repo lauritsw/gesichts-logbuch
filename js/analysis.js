@@ -439,34 +439,39 @@ export function rednessAreas(delta, minCells = 12) {
 }
 
 // Mögliche Auslöser kurz vor einer Karte: Rasur und (neue) Produkte
+// Was vor einer Karte passiert ist – nach Zeitpunkt gruppiert, das Nächstliegende zuerst.
+// 3.9.2: Das Morgenfoto entsteht vor dem Waschen, der Rasur und der Morgenpflege. Davor liegen also
+// nur der Vorabend und der Vortag. Vorher stand alles ohne Zeitangabe unter „Kurz vorher“ – das las
+// sich, als wären Rasur und Pflege direkt vor dem Morgenfoto gewesen.
+// → [{ when: 'heute morgens' | 'gestern abends' | 'gestern morgens', items: ['Rasur', 'Produkt (Retinoid)', …] }]
 export function causesBefore(map, { days, sessions, productsById, firstUseMap }) {
-  const out = [];
+  const prev = addDaysStr(map.date, -1);
   const dayRec = days.find((d) => d.date === map.date);
-  const prevDay = days.find((d) => d.date === addDaysStr(map.date, -1));
-  // 3.9.1: Das Morgenfoto entsteht vor der Rasur – zählt also die Rasur vom Vortag, das Abendfoto die von heute
-  if (map.slot === 'abend' ? dayRec?.rasur === true : prevDay?.rasur === true) out.push('Rasur');
-  const prior = sessions.filter((s) => {
-    const dd = dayDiff(s.date, map.date);
-    if (map.slot === 'morgen') return dd === 1;
-    return (dd === 0 && s.slot === 'morgen') || (dd === 1 && s.slot === 'abend');
-  });
-  const seen = new Set();
-  for (const s of prior) {
-    for (const e of s.products || []) {
-      if (seen.has(e.id)) continue;
-      seen.add(e.id);
+  const prevDay = days.find((d) => d.date === prev);
+  const parts = map.slot === 'abend'
+    ? [{ when: 'heute morgens', date: map.date, slot: 'morgen', rasur: dayRec?.rasur === true },
+      { when: 'gestern abends', date: prev, slot: 'abend', rasur: false }]
+    : [{ when: 'gestern abends', date: prev, slot: 'abend', rasur: false },
+      { when: 'gestern morgens', date: prev, slot: 'morgen', rasur: prevDay?.rasur === true }];
+  const groups = [];
+  for (const part of parts) {
+    const items = part.rasur ? [{ text: 'Rasur', strong: true }] : [];
+    const ses = sessions.find((x) => x.date === part.date && x.slot === part.slot);
+    for (const e of ses?.products || []) {
       const p = productsById.get(e.id);
       if (!p) continue;
       const first = firstUseMap.get(e.id);
       const isNew = first && dayDiff(first, map.date) <= 5;
-      const groups = [...strongIn(p).keys()].map((g) => STRONG_SHORT[g]);
-      const extra = [...groups, ...(isNew ? ['neu'] : [])];
-      out.push({ text: extra.length ? `${p.name} (${extra.join(', ')})` : p.name, strong: groups.length > 0 });
+      const gr = [...strongIn(p).keys()].map((g) => STRONG_SHORT[g]);
+      const extra = [...gr, ...(isNew ? ['neu'] : [])];
+      items.push({ text: extra.length ? `${p.name} (${extra.join(', ')})` : p.name, strong: gr.length > 0 || isNew });
     }
+    if (items.length) groups.push({ when: part.when, items: items.sort((a, b) => Number(b.strong) - Number(a.strong)).map((x) => x.text) });
   }
-  // Reizquellen (Rasur, starke Wirkstoffe) zuerst
-  return out.map((x) => (typeof x === 'string' ? { text: x, strong: true } : x))
-    .sort((a, b) => Number(b.strong) - Number(a.strong)).map((x) => x.text);
+  return groups;
+}
+export function causesText(groups) {
+  return groups.map((g) => `${g.when}: ${g.items.join(', ')}`).join(' · ');
 }
 
 // ---------------------------------------------------------------------------
@@ -522,7 +527,9 @@ export async function updateMarks(pimples, maps) {
     let dirty = false;
     for (const m of after) {
       if (p.marks[m.sessionId] !== undefined) continue;
-      const img = await mapImage(m);
+      // 3.9.2: eine nicht lesbare Karte überspringen statt die ganze Auswertung abbrechen
+      let img;
+      try { img = await mapImage(m); } catch (e) { console.warn('Karte nicht lesbar', m.sessionId, e); continue; }
       const r = measureSpot(img, p.u, p.v);
       p.marks[m.sessionId] = r ? { date: m.date, ...r } : null;
       dirty = true;
