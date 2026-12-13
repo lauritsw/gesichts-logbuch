@@ -1,9 +1,17 @@
 // Bei jedem Update zusammen mit VERSION in sw.js erhöhen.
-export const APP_VERSION = '3.9.2';
+export const APP_VERSION = '3.9.3';
 
 // Neuerungen je Version – nach einem Update einmal angezeigt (neueste zuerst eintragen).
 // Sachlich und knapp formulieren, ohne persönliche Anrede.
 export const CHANGES = [
+  {
+    v: '3.9.3',
+    items: [
+      'Gesichtskarte beim Zoomen schärfer: Sie wird jetzt aus der vollen Auflösung gezeichnet statt aus einem Bild in Bildschirmgröße hochgerechnet.',
+      'Beim Ausrichten der Karte geht weniger Schärfe verloren (genauere Umrechnung). Gilt für neue Karten; ältere werden über „Gesichtskarten neu berechnen“ im Entwicklermenü ebenfalls schärfer.',
+      'Keine Quellenangaben mehr in der App.',
+    ],
+  },
   {
     v: '3.9.2',
     items: [

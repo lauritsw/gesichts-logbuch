@@ -288,6 +288,16 @@ export function toRefFrame(field, u, v) {
 }
 
 // Karte verschieben: A(x) = N(x + D(x)), bilinear; an nicht abgedeckten Stellen nächster Nachbar
+// Catmull-Rom-Gewichte für den Abstand t (0–1) → w[0..3]
+function cr(t, w) {
+  const t2 = t * t, t3 = t2 * t;
+  w[0] = 0.5 * (-t3 + 2 * t2 - t);
+  w[1] = 0.5 * (3 * t3 - 5 * t2 + 2);
+  w[2] = 0.5 * (-3 * t3 + 4 * t2 + t);
+  w[3] = 0.5 * (t3 - t2);
+}
+const wx = new Float64Array(4), wy = new Float64Array(4);
+
 export async function warpMap(img, field, mask) {
   const Y = makeYielder();
   const M = img.width, src = img.data, out = new ImageData(M, M), o = out.data;
@@ -311,7 +321,20 @@ export async function warpMap(img, field, mask) {
       const ix = Math.floor(sx), iy = Math.floor(sy);
       if (ix < 0 || iy < 0 || ix >= M - 1 || iy >= M - 1) continue;
       const fx = sx - ix, fy = sy - iy, q = iy * M + ix;
-      if (covered(q) && covered(q + 1) && covered(q + M) && covered(q + M + 1)) {
+      // 3.9.3: bikubisch (Catmull-Rom) statt bilinear, wo alle 4 × 4 Nachbarn Gesicht sind – bilinear
+      // mittelt bei halben Bildpunkten zwei Nachbarn und nimmt der Karte sichtbar Schärfe
+      if (ix >= 1 && iy >= 1 && ix < M - 2 && iy < M - 2 && covered(q - M - 1) && covered(q - M + 2) && covered(q + 2 * M - 1) && covered(q + 2 * M + 2)
+        && covered(q) && covered(q + 1) && covered(q + M) && covered(q + M + 1)) {
+        cr(fx, wx); cr(fy, wy);
+        for (let ch = 0; ch < 3; ch++) {
+          let acc = 0;
+          for (let j = 0; j < 4; j++) {
+            const r = 4 * (q + (j - 1) * M - 1) + ch;
+            acc += wy[j] * (src[r] * wx[0] + src[r + 4] * wx[1] + src[r + 8] * wx[2] + src[r + 12] * wx[3]);
+          }
+          o[4 * p + ch] = acc; // Uint8ClampedArray begrenzt auf 0–255
+        }
+      } else if (covered(q) && covered(q + 1) && covered(q + M) && covered(q + M + 1)) {
         const v00 = (1 - fx) * (1 - fy), v01 = fx * (1 - fy), v10 = (1 - fx) * fy, v11 = fx * fy;
         for (let ch = 0; ch < 3; ch++) {
           o[4 * p + ch] = src[4 * q + ch] * v00 + src[4 * (q + 1) + ch] * v01 + src[4 * (q + M) + ch] * v10 + src[4 * (q + M + 1) + ch] * v11;

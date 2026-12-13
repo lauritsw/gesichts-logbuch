@@ -19,7 +19,7 @@ import { buildBackup, shareOrDownload, restoreBackup } from './backup.js';
 import { APP_VERSION, CHANGES } from './version.js';
 import { classifyFeeling, firstUse } from './knowledge.js';
 import { MAP_VERSION, ZONE_LABELS, GRID } from './facemap.js';
-import { MARK_ITEMS, TYPE_SOURCES, itemFor, itemIcon, markerClass } from './types.js';
+import { MARK_ITEMS, itemFor, itemIcon, markerClass } from './types.js';
 
 const state = {
   tab: 'heute',
@@ -498,7 +498,7 @@ VIEWS.heute = async () => {
         return `<li><div class="main">
           <div class="title">${esc(f.art)} · ${esc(f.staerke)} <span class="stage ${c.stage}">${c.stage}</span></div>
           <div class="sub">${esc(f.zeitpunkt)}${f.productId ? ` · ${esc(prodById.get(f.productId)?.name || 'Produkt gelöscht')}` : ''} · ${fmtTime(f.createdAt)}</div>
-          <div class="reason">${esc(c.reason)}${c.source ? ` <a href="${esc(c.source.url)}" target="_blank" rel="noopener">Quelle</a>` : ''}</div>
+          <div class="reason">${esc(c.reason)}</div>
         </div><button class="x" data-action="feel-del" data-id="${f.id}" aria-label="Löschen">✕</button></li>`;
       }).join('')}</ul>`;
     }
@@ -1128,8 +1128,7 @@ function openTypeInfo(item) {
   openSheet(`
     <div class="sheet-head"><h2>${item ? esc(item.title) : 'Markieren'}</h2><button class="linkbtn" data-action="sheet-close">Fertig</button></div>
     <p class="hint">${item ? 'Zum Markieren das Symbol aus der Leiste auf die Karte ziehen.' : 'Symbol aus der Leiste auf die Karte ziehen. Markierung gedrückt halten = verschieben, antippen = ändern.'}</p>
-    <div class="type-list">${list.map((it, i) => `<div class="type-row${item && i === 0 ? ' on' : ''}">${itemIcon(it, 36)}<div><strong>${esc(it.title)}</strong><div class="small">${esc(it.text)}</div></div></div>`).join('')}</div>
-    <p class="hint small">Quelle zu Pickelmalen: ${TYPE_SOURCES.map((x) => `<a href="${x.url}" target="_blank" rel="noopener">${esc(x.title)}</a>`).join(', ')}</p>`, { full: true });
+    <div class="type-list">${list.map((it, i) => `<div class="type-row${item && i === 0 ? ' on' : ''}">${itemIcon(it, 36)}<div><strong>${esc(it.title)}</strong><div class="small">${esc(it.text)}</div></div></div>`).join('')}</div>`, { full: true });
 }
 
 function openPimpleSheet(p, { date = state.date, onDone = null } = {}) {
@@ -1674,7 +1673,6 @@ function openProductEditor(prod, { notice = null } = {}) {
     <label class="field" style="margin-top:16px"><span>Barcode</span><input class="input" name="barcode" inputmode="numeric" value="${esc(p.barcode)}" autocomplete="off"></label>
     <div class="switch-row"><div><span style="font-weight:600">Favorit</span><span class="sub">steht in der Pflege-Auswahl ganz oben</span></div>
       <label class="switch"><input type="checkbox" name="favorite" ${p.favorite ? 'checked' : ''}><span class="track"></span></label></div>
-    ${p.source ? `<p class="small muted">Quelle: ${esc(p.source)}</p>` : ''}
     <button class="btn block" data-pe="share" style="margin-top:14px">Für gemeinsame Liste kopieren</button>
     <p class="small muted" style="margin:6px 0 0">Kopiert Name, Marke, Barcode, Produktart und Inhaltsstoffe als Text – zum Einreichen für die gemeinsame Produktliste.</p>
     ${!isNew ? `<button class="btn ghost block" data-pe="delete" style="color:var(--warm);margin-top:18px">Produkt löschen</button>` : ''}

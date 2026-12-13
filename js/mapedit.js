@@ -14,21 +14,33 @@ const HOLD_MS = 260;   // gedrückt halten, um eine Markierung zu verschieben
 // ---------------------------------------------------------------------------
 // Zoomen und Verschieben (nur innerhalb des Kartenbereichs)
 // ---------------------------------------------------------------------------
+// 3.9.3: Zoomen über die echte Größe statt CSS-Skalierung. Mit transform: scale() zeichnet Safari den
+// Inhalt einmal in Bildschirmgröße und vergrößert dann dieses Bild – die Karte wirkt beim Zoomen
+// unscharf, obwohl sie 2048 × 2048 Bildpunkte hat. Jetzt wird die Karte in der gezoomten Größe
+// angelegt und aus der vollen Auflösung gezeichnet (wie das einzelne Foto in der Fotoansicht).
 export function makeZoomPan(view, content, { min = 1, max = 6, onChange } = {}) {
-  let s = 1, tx = 0, ty = 0;
+  let s = 1, tx = 0, ty = 0, bw = 0, bh = 0;
+  function base() {
+    if (!bw) { bw = content.offsetWidth || view.clientWidth; bh = content.offsetHeight || view.clientHeight; }
+  }
   function clamp() {
     const vw = view.clientWidth, vh = view.clientHeight;
-    const cw = content.offsetWidth * s, ch = content.offsetHeight * s;
+    const cw = bw * s, ch = bh * s;
     tx = cw <= vw ? (vw - cw) / 2 : Math.min(0, Math.max(vw - cw, tx));
     ty = ch <= vh ? (vh - ch) / 2 : Math.min(0, Math.max(vh - ch, ty));
   }
   function apply() {
+    base();
     clamp();
-    content.style.transform = `translate(${tx}px, ${ty}px) scale(${s})`;
+    content.style.width = `${bw * s}px`;
+    content.style.height = `${bh * s}px`;
+    content.style.transform = `translate(${tx}px, ${ty}px)`;
     onChange?.(s);
   }
   return {
     get scale() { return s; },
+    get baseW() { base(); return bw; },
+    setBase(w, h) { bw = w; bh = h; },
     apply,
     zoomAt(newS, cx, cy) {
       const r = view.getBoundingClientRect();
@@ -156,8 +168,7 @@ export async function openMapEditor(opts) {
 
   function layout() {
     const side = Math.min(view.clientWidth, view.clientHeight);
-    content.style.width = `${side}px`;
-    content.style.height = `${side}px`;
+    zp.setBase(side, side);
     zp.apply();
   }
 
@@ -186,7 +197,7 @@ export async function openMapEditor(opts) {
       return `<circle cx="${(x0 + p.u * w).toFixed(1)}" cy="${(y0 + p.v * w).toFixed(1)}" r="${r.toFixed(1)}" class="${cls}${dashed ? ' dashed' : ''}"/>`;
     }).join('');
   }
-  const rMap = () => R_PX / Math.max(1, content.offsetWidth); // Radius als Anteil der Kartenbreite
+  const rMap = () => R_PX / Math.max(1, zp.baseW); // Radius als Anteil der Kartenbreite (bei Zoom 1)
 
   function drawMarkers() {
     const vr = view.getBoundingClientRect(), cr = content.getBoundingClientRect();
@@ -214,7 +225,7 @@ export async function openMapEditor(opts) {
     const { u, v } = uvAt(x, y);
     const inside = u >= 0 && u <= 1 && v >= 0 && v <= 1;
     if (!inside) { loupe.hidden = true; return false; }
-    const W = Math.max(content.offsetWidth * zp.scale * 2, content.offsetWidth * 3);
+    const W = Math.max(zp.baseW * zp.scale * 2, zp.baseW * 3);
     lpImg.style.width = lpSvg.style.width = `${W}px`;
     lpImg.style.height = lpSvg.style.height = `${W}px`;
     const off = `translate(${LOUPE / 2 - u * W}px, ${LOUPE / 2 - v * W}px)`;
