@@ -1169,6 +1169,7 @@ function openPimpleSheet(p, { date = state.date, onDone = null } = {}) {
     <div class="stack" style="margin-top:12px">
       ${isMal
         ? (!p.fadedDate ? `<button class="btn primary block" data-pp="faded">Mal ist verschwunden (${esc(fmtDay(d))})</button>` : `<button class="btn block" data-pp="unfade">Doch noch sichtbar</button>`)
+          + `<button class="btn block" data-pp="topickel">Doch noch ein Pickel</button>`
         : active
           ? `<button class="btn primary block" data-pp="healed">Abgeheilt (${esc(fmtDay(d))})</button>`
           : `<button class="btn block" data-pp="unheal">Doch noch nicht abgeheilt</button>
@@ -1189,6 +1190,28 @@ function openPimpleSheet(p, { date = state.date, onDone = null } = {}) {
     const b = e.target.closest('[data-pp]');
     if (!b) return;
     const act = b.dataset.pp;
+    // 3.9.5: selbst markiertes Pickelmal war zu früh – wieder Pickel
+    if (act === 'topickel') {
+      const an = await import('./analysis.js');
+      const old = an.healedNear(await an.loadPimples(), p.u, p.v, d);
+      const r = old ? await askSame(old, d) : 'neu';
+      if (!r) return;
+      if (r === 'same') {
+        an.unheal(old);
+        await db.put('pimples', old);
+        await db.del('pimples', p.id);
+        toast(`Pickel wieder aktiv (seit ${fmtDayShort(old.firstDate)})`);
+      } else {
+        p.kind = 'pickel'; p.type = null; p.markType = null; p.healedDate = null; p.fadedDate = null; p.marks = {};
+        delete p.markColor;
+        await db.put('pimples', p);
+        toast(`Wieder Pickel (seit ${fmtDayShort(p.firstDate)})`);
+      }
+      closeSheet();
+      done();
+      render();
+      return;
+    }
     if (act === 'healed') { p.healedDate = d < p.firstDate ? p.firstDate : d; p.marks = {}; p.markType = null; p.fadedDate = null; }
     if (act === 'unheal') (await import('./analysis.js')).unheal(p);
     if (act === 'faded') p.fadedDate = d;
@@ -1209,18 +1232,23 @@ function openPimpleSheet(p, { date = state.date, onDone = null } = {}) {
   });
 }
 
+// Hier wurde kürzlich ein Pickel als abgeheilt markiert – derselbe? → 'same' | 'neu' | null (abgebrochen)
+function askSame(old, date) {
+  const n = dayDiff(old.healedDate, date);
+  const when = n === 0 ? 'heute' : n === 1 ? 'gestern' : `vor ${n} Tagen`;
+  return choiceDialog(`Hier war schon ein Pickel (seit ${fmtDayShort(old.firstDate)}), ${when} als abgeheilt markiert. Ist das derselbe?`, [
+    { key: 'same', label: 'Derselbe – doch nicht abgeheilt', primary: true },
+    { key: 'neu', label: 'Neuer Pickel' },
+  ]);
+}
+
 // 3.9.4: Neuer Pickel an der Stelle eines kürzlich abgeheilten → derselbe (doch nicht abgeheilt) oder neu?
 // Ergebnis: { neu: true } | { same: pickel } | null (abgebrochen)
 async function askReflare(u, v, date) {
   const an = await import('./analysis.js');
   const old = an.healedNear(await an.loadPimples(), u, v, date);
   if (!old) return { neu: true };
-  const n = dayDiff(old.healedDate, date);
-  const when = n === 0 ? 'heute' : n === 1 ? 'gestern' : `vor ${n} Tagen`;
-  const r = await choiceDialog(`Hier war schon ein Pickel (seit ${fmtDayShort(old.firstDate)}), ${when} als abgeheilt markiert. Ist das derselbe?`, [
-    { key: 'same', label: 'Derselbe – doch nicht abgeheilt', primary: true },
-    { key: 'neu', label: 'Neuer Pickel' },
-  ]);
+  const r = await askSame(old, date);
   if (r === 'neu') return { neu: true };
   if (r !== 'same') return null;
   an.unheal(old);

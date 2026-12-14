@@ -1,9 +1,15 @@
 // Bei jedem Update zusammen mit VERSION in sw.js erhöhen.
-export const APP_VERSION = '3.9.4';
+export const APP_VERSION = '3.9.5';
 
 // Neuerungen je Version – nach einem Update einmal angezeigt (neueste zuerst eintragen).
 // Sachlich und knapp formulieren, ohne persönliche Anrede.
 export const CHANGES = [
+  {
+    v: '3.9.5',
+    items: [
+      'Selbst markiertes Pickelmal antippen → „Doch noch ein Pickel“: Es wird wieder zum aktiven Pickel. Wurde an derselben Stelle in den letzten 30 Tagen ein Pickel als abgeheilt markiert, fragt die App, ob es derselbe ist.',
+    ],
+  },
   {
     v: '3.9.4',
     items: [
