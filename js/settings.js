@@ -34,7 +34,7 @@ export const DEFAULT_SETTINGS = {
   angles: { vorne: true, links: true, rechts: true, unten: false, oben: false },
   inputs: { pflege: true, wasser: true, gefuehl: true, zucker: true, sport: true, rasur: true },
   autoShutter: true,
-  showMetrics: true,
+  showMetrics: false, // 3.9.4: standardmäßig aus (Entwicklermenü)
   distance: 'mittel',
   camera: 'vorne',
   detect: true,        // Version 3: Pickel nach jeder Fotoserie vorschlagen
@@ -53,7 +53,14 @@ function merge(base, over) {
 }
 
 export async function loadSettings() {
-  return merge(DEFAULT_SETTINGS, await kvGet('settings', {}));
+  const stored = await kvGet('settings', {});
+  // 3.9.4: Messwerte bei der Aufnahme einmalig für alle ausschalten (danach wieder frei wählbar)
+  if (!stored.metricsOff394) {
+    stored.showMetrics = false;
+    stored.metricsOff394 = true;
+    await kvSet('settings', stored);
+  }
+  return merge(DEFAULT_SETTINGS, stored);
 }
 
 export async function saveSettings(s) {

@@ -253,6 +253,11 @@ export async function openMapEditor(opts) {
     if (u < 0 || u > 1 || v < 0 || v > 1) return;
     const zone = opts.zoneAt(u, v);
     if (!zone) { toast('Dort ist keine Haut auf der Karte'); return; }
+    // 3.9.4: an der Stelle eines kürzlich abgeheilten Pickels – derselbe oder neu? (null = abgebrochen)
+    if (it.kind !== 'mal' && opts.beforeNewPimple) {
+      const r = await opts.beforeNewPimple(round4(u), round4(v));
+      if (!r?.neu) { if (r?.same) await reload(); return; }
+    }
     const base = { id: uid(), u: round4(u), v: round4(v), zone, firstDate: date, firstSlot: slot, frame: opts.frame || null, fadedDate: null, marks: {}, createdAt: Date.now() };
     const rec = it.kind === 'mal'
       ? { ...base, kind: 'mal', type: 'Pickelmal', markColor: it.markColor, markType: it.markColor, healedDate: date }

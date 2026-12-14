@@ -83,8 +83,20 @@ export function toast(msg, ms = 2600) {
   toastTimer = setTimeout(() => el.classList.remove('show'), ms);
 }
 
+// 3.9.4: Hinweis ausblenden, wenn eine Frage erscheint – sonst liegt er über deren Knöpfen
+export function hideToast() {
+  clearTimeout(toastTimer);
+  document.getElementById('toast')?.classList.remove('show');
+}
+
 // ---------- Sheets (Überlagerungen) ----------
 const sheetStack = [];
+
+// letzter losgelassener Finger bzw. Mausklick (für den Klick-Schutz in openSheet)
+let lastUp = null;
+if (typeof window !== 'undefined') {
+  window.addEventListener('pointerup', (e) => { lastUp = { t: performance.now(), x: e.clientX, y: e.clientY }; }, true);
+}
 
 export function openSheet(html, { full = false, cls = '', onClose = null } = {}) {
   const root = document.getElementById('sheet-root');
@@ -92,6 +104,22 @@ export function openSheet(html, { full = false, cls = '', onClose = null } = {})
   wrap.className = `sheet-wrap ${full ? 'full' : ''}`;
   wrap.innerHTML = `<div class="sheet-backdrop" data-action="sheet-close"></div><div class="sheet ${cls}" role="dialog" aria-modal="true">${html}</div>`;
   root.appendChild(wrap);
+  // 3.9.4: Klick-Schutz. Öffnet sich ein Fenster beim Loslassen eines Fingers (z. B. Markierung auf der
+  // Karte antippen), schickt der Browser danach noch einen „click“ an dieselbe Stelle – der traf das
+  // neue Fenster und wählte dort z. B. „Pickelmal braun“, „Mal ist verschwunden“ oder „Löschen“.
+  // Verworfen wird nur dieser eine Klick: kurz nach dem Öffnen und genau dort, wo der Finger losließ.
+  const openedAt = performance.now();
+  const opener = lastUp && openedAt - lastUp.t < 150 ? lastUp : null;
+  if (opener) {
+    const shield = (e) => {
+      if (performance.now() - openedAt > 700) { wrap.removeEventListener('click', shield, true); return; }
+      if (Math.hypot(e.clientX - opener.x, e.clientY - opener.y) < 30) {
+        e.stopPropagation(); e.preventDefault();
+        wrap.removeEventListener('click', shield, true);
+      }
+    };
+    wrap.addEventListener('click', shield, true);
+  }
   document.body.classList.add('no-scroll');
   requestAnimationFrame(() => wrap.classList.add('open'));
   const entry = { wrap, onClose };
@@ -112,6 +140,7 @@ export function closeAllSheets() { while (sheetStack.length) closeSheet(); }
 export function topSheet() { return sheetStack.length ? sheetStack[sheetStack.length - 1].wrap.querySelector('.sheet') : null; }
 
 export function confirmDialog(text, { ok = 'OK', cancel = 'Abbrechen', danger = false } = {}) {
+  hideToast();
   return new Promise((resolve) => {
     const el = openSheet(`
       <div class="dialog">
@@ -129,6 +158,28 @@ export function confirmDialog(text, { ok = 'OK', cancel = 'Abbrechen', danger = 
       sheetStack[sheetStack.length - 1].onClose = null;
       closeSheet();
       resolve(v);
+    });
+  });
+}
+
+// 3.9.4: Auswahl mit mehreren Antworten; Schließen ohne Auswahl → null
+export function choiceDialog(text, choices) {
+  hideToast();
+  return new Promise((resolve) => {
+    const el = openSheet(`
+      <div class="dialog">
+        <p class="dialog-text">${esc(text)}</p>
+        <div class="stack">${choices.map((c) => `<button class="btn ${c.primary ? 'primary' : ''} block" data-dlg="${esc(c.key)}">${esc(c.label)}</button>`).join('')}
+          <button class="btn ghost block" data-dlg="">Abbrechen</button>
+        </div>
+      </div>`, { onClose: () => resolve(null) });
+    el.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-dlg]');
+      if (!b) return;
+      e.stopPropagation();
+      sheetStack[sheetStack.length - 1].onClose = null;
+      closeSheet();
+      resolve(b.dataset.dlg || null);
     });
   });
 }

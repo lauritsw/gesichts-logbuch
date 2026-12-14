@@ -502,6 +502,25 @@ export function pimplesAt(pimples, date, slot = null) {
   return { active, marks };
 }
 
+// 3.9.4: Pickel, der an dieser Stelle in den letzten REFLARE_DAYS Tagen als abgeheilt markiert wurde.
+// Kommt dort wieder einer, fragt die App, ob es derselbe ist (doch nicht abgeheilt).
+export const REFLARE_DAYS = 30, REFLARE_R = 0.03;
+export function healedNear(pimples, u, v, date) {
+  let best = null, bd = REFLARE_R;
+  for (const p of pimples) {
+    if (!isPimple(p) || !p.healedDate || p.healedDate > date || p.firstDate > date) continue;
+    if (dayDiff(p.healedDate, date) > REFLARE_DAYS) continue;
+    const d = Math.hypot(p.u - u, p.v - v);
+    if (d < bd) { bd = d; best = p; }
+  }
+  return best;
+}
+// „Doch nicht abgeheilt“: alles, was beim Abheilen gesetzt wurde, zurücknehmen
+export function unheal(p) {
+  p.healedDate = null; p.marks = {}; p.markType = null; p.fadedDate = null;
+  return p;
+}
+
 const RED = 1.5, BROWN = -2.0;
 export function markKind(m) {
   if (!m) return null;

@@ -272,8 +272,13 @@ export async function openSuggestions(sid) {
 
 // ---------- Entscheiden ----------
 // choice: 'pickel' | 'rot' | 'braun' | 'nichts'
-export async function decide(sug, choice) {
+// sameAs (3.9.4): Pickel, der doch nicht abgeheilt war – kein neuer Eintrag, der Vorschlag zeigt auf ihn
+export async function decide(sug, choice, { sameAs = null } = {}) {
   const now = Date.now();
+  if (sameAs && choice === 'pickel') {
+    await db.put('suggestions', { ...sug, status: sug.cls === 'pickel' ? 'bestaetigt' : 'geaendert', result: choice, pimpleId: sameAs.id, decidedAt: now });
+    return sameAs;
+  }
   if (choice === 'nichts') {
     await db.put('suggestions', { ...sug, status: 'abgelehnt', result: 'nichts', decidedAt: now });
     return null;

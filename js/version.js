@@ -1,9 +1,17 @@
 // Bei jedem Update zusammen mit VERSION in sw.js erhöhen.
-export const APP_VERSION = '3.9.3';
+export const APP_VERSION = '3.9.4';
 
 // Neuerungen je Version – nach einem Update einmal angezeigt (neueste zuerst eintragen).
 // Sachlich und knapp formulieren, ohne persönliche Anrede.
 export const CHANGES = [
+  {
+    v: '3.9.4',
+    items: [
+      'Antippen einer Markierung auf der Karte ändert nichts mehr von selbst – vorher konnte der Fingertipp im neuen Fenster z. B. „Pickelmal braun“, „Mal ist verschwunden“ oder einen Vorschlag auswählen.',
+      'Messwerte bei der Aufnahme sind standardmäßig aus (einschalten im Entwicklermenü).',
+      'Pickel an der Stelle eines in den letzten 30 Tagen abgeheilten: Abfrage „Derselbe – doch nicht abgeheilt“ oder „Neuer Pickel“. Derselbe wird wieder aktiv und zählt nicht als neuer Pickel.',
+    ],
+  },
   {
     v: '3.9.3',
     items: [

@@ -7,7 +7,7 @@
 import * as db from './db.js';
 import {
   esc, uid, todayStr, slotNow, addDays, mondayOf, fmtWeek, daysBetween, fmtDay, fmtDayShort, fmtDateTime, fmtTime, fmtBytes,
-  toast, openSheet, closeSheet, confirmDialog, makeThumb, blobUrl, swapUrlGeneration, isStandalone, median,
+  toast, openSheet, closeSheet, confirmDialog, choiceDialog, makeThumb, blobUrl, swapUrlGeneration, isStandalone, median,
   copyText, trimMemory,
 } from './util.js';
 import { parseIngredients, TAG_LABELS, INCI_VERSION, activeGroup } from './inci.js';
@@ -1037,7 +1037,16 @@ async function openSuggestionReview(sidv, { startId = null, onDone = null } = {}
     if (!b || busy) return;
     busy = true;
     try {
-      if (b.dataset.sg !== 'skip') { await sg.decide(list[i], b.dataset.sg); decided++; }
+      if (b.dataset.sg !== 'skip') {
+        let sameAs = null;
+        if (b.dataset.sg === 'pickel') {
+          const r = await askReflare(list[i].u, list[i].v, list[i].date);
+          if (!r) return; // abgebrochen → derselbe Vorschlag bleibt offen
+          sameAs = r.same || null;
+        }
+        await sg.decide(list[i], b.dataset.sg, { sameAs });
+        decided++;
+      }
       i++;
       await show();
     } finally { busy = false; }
@@ -1117,6 +1126,7 @@ actions['map-edit'] = async (el) => {
     loadSuggestions: async () => (state.settings.detect === false ? [] : (await import('./suggest.js')).openSuggestions(sidv)),
     onSuggestion: (x, refresh) => openSuggestionReview(sidv, { startId: x.id, onDone: refresh }),
     onEdit: (p, refresh) => openPimpleSheet(p, { date: map.date, onDone: refresh }),
+    beforeNewPimple: (u, v) => askReflare(u, v, map.date),
     onInfo: (item) => openTypeInfo(item),
     onClose: () => { URL.revokeObjectURL(url); render(); },
   });
@@ -1180,7 +1190,7 @@ function openPimpleSheet(p, { date = state.date, onDone = null } = {}) {
     if (!b) return;
     const act = b.dataset.pp;
     if (act === 'healed') { p.healedDate = d < p.firstDate ? p.firstDate : d; p.marks = {}; p.markType = null; p.fadedDate = null; }
-    if (act === 'unheal') { p.healedDate = null; p.marks = {}; p.markType = null; p.fadedDate = null; }
+    if (act === 'unheal') (await import('./analysis.js')).unheal(p);
     if (act === 'faded') p.fadedDate = d;
     if (act === 'unfade') p.fadedDate = null;
     if (act === 'delete') {
@@ -1197,6 +1207,26 @@ function openPimpleSheet(p, { date = state.date, onDone = null } = {}) {
     done();
     render();
   });
+}
+
+// 3.9.4: Neuer Pickel an der Stelle eines kürzlich abgeheilten → derselbe (doch nicht abgeheilt) oder neu?
+// Ergebnis: { neu: true } | { same: pickel } | null (abgebrochen)
+async function askReflare(u, v, date) {
+  const an = await import('./analysis.js');
+  const old = an.healedNear(await an.loadPimples(), u, v, date);
+  if (!old) return { neu: true };
+  const n = dayDiff(old.healedDate, date);
+  const when = n === 0 ? 'heute' : n === 1 ? 'gestern' : `vor ${n} Tagen`;
+  const r = await choiceDialog(`Hier war schon ein Pickel (seit ${fmtDayShort(old.firstDate)}), ${when} als abgeheilt markiert. Ist das derselbe?`, [
+    { key: 'same', label: 'Derselbe – doch nicht abgeheilt', primary: true },
+    { key: 'neu', label: 'Neuer Pickel' },
+  ]);
+  if (r === 'neu') return { neu: true };
+  if (r !== 'same') return null;
+  an.unheal(old);
+  await db.put('pimples', old);
+  toast(`Pickel wieder aktiv (seit ${fmtDayShort(old.firstDate)})`);
+  return { same: old };
 }
 
 // Ganzes Gesicht gleichmäßig röter/blasser als üblich – meist das Licht
