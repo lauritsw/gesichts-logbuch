@@ -580,50 +580,56 @@ export function markKind(m) {
 // zur Umgebung fand – bei kleinen Malen reichte dafür eine Verschiebung um wenige Bildpunkte.
 const MARK_COLORS = ['rot', 'braun', 'rot-braun'];
 export async function updateMarks(pimples, maps) {
-  await undoRestore(pimples);
   const changed = [];
-  const have = new Set(maps.map((m) => m.sessionId));
+  const sids = await db.photoSessionIds();
   for (const p of pimples) {
-    // Messungen von Karten, deren Fotos gelöscht sind, zählen nicht mehr
-    if (p.marks && Object.keys(p.marks).some((k) => !have.has(k))) {
-      for (const k of Object.keys(p.marks)) if (!have.has(k)) delete p.marks[k];
-      await db.put('pimples', p);
-      changed.push(p.id);
-    }
-    if (p.deleted || !p.healedDate || p.fadedDate) continue;
-    let after = maps.filter((m) => m.date >= p.healedDate && m.slot === 'morgen');
-    if (!after.length) after = maps.filter((m) => m.date >= p.healedDate);
-    p.marks = p.marks || {};
     let dirty = false;
-    for (const m of after) {
-      if (p.marks[m.sessionId] !== undefined) continue;
-      // 3.9.2: eine nicht lesbare Karte überspringen statt die ganze Auswertung abbrechen
-      let img;
-      try { img = await mapImage(m); } catch (e) { console.warn('Karte nicht lesbar', m.sessionId, e); continue; }
-      const r = measureSpot(img, p.u, p.v);
-      p.marks[m.sessionId] = r ? { date: m.date, ...r } : null;
-      dirty = true;
-    }
-    if (p.kind === 'mal') {
-      // selbst markiert: Farbe bleibt wie gewählt
-      if (p.markType !== p.markColor) { p.markType = p.markColor || 'rot'; dirty = true; }
-    } else {
-      const series = Object.values(p.marks).filter(Boolean).sort((a, b) => a.date.localeCompare(b.date));
-      const kind = series.map(markKind).find((k) => MARK_COLORS.includes(k)) || null; // null = Farbe nicht messbar
-      if (p.markType !== kind) { p.markType = kind; dirty = true; }
+    // 3.9.8: Messungen gehören zu einer Kartenversion; neue Version → neu messen. (3.9.6/3.9.7 haben
+    // stattdessen die Messungen aller noch nicht neu berechneten Karten gelöscht.)
+    if (p.mv !== MAP_VERSION) { p.marks = {}; p.mv = MAP_VERSION; dirty = true; }
+    // Messungen von Karten, deren Fotos gelöscht sind, zählen nicht mehr
+    for (const k of Object.keys(p.marks || {})) if (!sids.has(k)) { delete p.marks[k]; dirty = true; }
+    if (!p.deleted && p.healedDate && !p.fadedDate) {
+      let after = maps.filter((m) => m.date >= p.healedDate && m.slot === 'morgen');
+      if (!after.length) after = maps.filter((m) => m.date >= p.healedDate);
+      p.marks = p.marks || {};
+      for (const m of after) {
+        if (p.marks[m.sessionId] !== undefined) continue;
+        // 3.9.2: eine nicht lesbare Karte überspringen statt die ganze Auswertung abbrechen
+        let img;
+        try { img = await mapImage(m); } catch (e) { console.warn('Karte nicht lesbar', m.sessionId, e); continue; }
+        const r = measureSpot(img, p.u, p.v);
+        p.marks[m.sessionId] = r ? { date: m.date, ...r } : null;
+        dirty = true;
+      }
+      if (p.kind === 'mal') {
+        // selbst markiert: Farbe bleibt wie gewählt
+        if (p.markType !== p.markColor) { p.markType = p.markColor || 'rot'; dirty = true; }
+      } else {
+        const series = Object.values(p.marks).filter(Boolean).sort((a, b) => a.date.localeCompare(b.date));
+        if (series.length) { // ohne Messung (z. B. Karten werden gerade neu berechnet) Farbe behalten
+          const kind = series.map(markKind).find((k) => MARK_COLORS.includes(k)) || null; // null = Farbe nicht messbar
+          if (p.markType !== kind) { p.markType = kind; dirty = true; }
+        }
+      }
     }
     if (dirty) { await db.put('pimples', p); changed.push(p.id); }
   }
+  await undoRestore(pimples, maps, sids);
   return changed;
 }
 
-// 3.9.7 einmalig: 3.9.6 hat Male wieder eingeblendet, die die App früher selbst ausgeblendet hatte –
-// das brachte viele doppelt zurück (an derselben Stelle war inzwischen neu markiert). Auf Wunsch von
-// Laurits zurückgenommen: Wieder ausgeblendet wird, was die alte Regel aus den Messungen ausblenden
-// würde – mit genau dem Datum von damals. „Mal ist verschwunden“, das seit 3.9.6 gewählt wurde, bleibt.
-// Ab jetzt blendet die Messung weiterhin nichts mehr selbst aus.
-function oldAutoFade(p) {
-  const series = Object.values(p.marks || {}).filter(Boolean).sort((a, b) => a.date.localeCompare(b.date));
+// Rücknahme der Einblendung aus 3.9.6 (einmalig).
+// 3.9.6 hat Male wieder eingeblendet, die die App früher selbst ausgeblendet hatte – auf Wunsch von
+// Laurits zurückgenommen. Die Messungen von damals hatte 3.9.6 gelöscht; 3.9.7 hat darum nur einen Teil
+// erkannt. 3.9.8: Sobald alle Karten bis zum Tag des Updates neu berechnet sind (gleiche Fotowahl wie
+// vor 3.9.6), wird jedes damals sichtbare Mal dort nachgemessen und mit der alten Regel geprüft:
+// abgeheilter Pickel – erste Messung ohne Mal → ab dem Abheilen aus; danach (bzw. bei selbst
+// markierten nach der ersten messbaren) zweimal nacheinander ohne Mal → ab dort aus.
+// Nur Einträge von vor 3.9.6 und nur Karten bis zum Tag des Updates – also genau der Stand davor.
+// „Mal ist verschwunden“, das seitdem gewählt wurde, bleibt; neue Male blendet die App nicht mehr aus.
+function oldRule(p, list) {
+  const series = [...list].sort((a, b) => a.date.localeCompare(b.date));
   if (!series.length) return null;
   const kinds = series.map(markKind);
   if (p.kind !== 'mal' && kinds[0] === 'kein Mal') return p.healedDate;
@@ -632,26 +638,65 @@ function oldAutoFade(p) {
   for (let i = first + 1; i < series.length - 1; i++) if (kinds[i] === 'kein Mal' && kinds[i + 1] === 'kein Mal') return series[i].date;
   return null;
 }
-let undone = false;
-async function undoRestore(pimples) {
-  if (undone) return;
-  undone = true;
+function logbookDay(ts) {
+  const d = new Date(ts);
+  if (d.getHours() < 4) d.setDate(d.getDate() - 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+let undoBusy = false;
+async function undoRestore(pimples, maps, sids) {
+  if (undoBusy) return;
   const fix = await db.kvGet('fadeFix396');
-  if (!fix || await db.kvGet('fadeUndo397')) return;
-  let n = 0;
-  if (fix.n > 0) {
-    for (const p of pimples) {
-      if (p.deleted || !p.healedDate || p.fadedDate) continue;
-      const f = oldAutoFade(p);
+  if (!fix || !(fix.n > 0)) return;
+  let st = await db.kvGet('fadeUndo398');
+  if (st?.complete) return;
+  undoBusy = true;
+  try {
+    const cutoff = logbookDay(fix.at);
+    if (!st) {
+      st = {
+        at: Date.now(), cutoff,
+        cand: pimples.filter((p) => !p.deleted && p.healedDate && !p.fadedDate && p.healedDate <= cutoff && !(p.createdAt > fix.at)).map((p) => p.id),
+      };
+      await db.kvSet('fadeUndo398', st);
+    }
+    // erst, wenn alle Karten bis zum Stichtag in der aktuellen Version da sind (höchstens 6 Stunden warten)
+    const ready = new Set((await db.getAll('maps')).filter((m) => m.version === MAP_VERSION).map((m) => m.sessionId));
+    const missing = [...sids].filter((s) => s.slice(0, 10) <= cutoff && !ready.has(s));
+    if (missing.length && Date.now() - st.at < 6 * 3600e3) return;
+    const byId = new Map(pimples.map((p) => [p.id, p]));
+    const usable = maps.filter((m) => m.date <= cutoff);
+    const todo = [];
+    for (const id of st.cand) {
+      const p = byId.get(id);
+      if (!p || p.deleted || !p.healedDate || p.fadedDate) continue; // inzwischen selbst geändert
+      let need = usable.filter((m) => m.date >= p.healedDate && m.slot === 'morgen');
+      if (!need.length) need = usable.filter((m) => m.date >= p.healedDate);
+      if (need.length) todo.push({ p, need, series: [] });
+    }
+    // jede Karte nur einmal laden
+    const bySid = new Map();
+    for (const t of todo) for (const m of t.need) {
+      if (!bySid.has(m.sessionId)) bySid.set(m.sessionId, { m, list: [] });
+      bySid.get(m.sessionId).list.push(t);
+    }
+    for (const { m, list } of bySid.values()) {
+      let img;
+      try { img = await mapImage(m); } catch (e) { continue; }
+      for (const t of list) { const r = measureSpot(img, t.p.u, t.p.v); if (r) t.series.push({ date: m.date, ...r }); }
+    }
+    let n = 0;
+    for (const t of todo) {
+      const f = oldRule(t.p, t.series);
       if (!f) continue;
-      p.fadedDate = f;
-      if (p.kind !== 'mal' && f === p.healedDate) p.markType = 'kein Mal';
-      await db.put('pimples', p);
+      t.p.fadedDate = f;
+      if (t.p.kind !== 'mal' && f === t.p.healedDate) t.p.markType = 'kein Mal';
+      await db.put('pimples', t.p);
       n++;
     }
-  }
-  await db.kvSet('fadeUndo397', { at: Date.now(), n, restored: fix.n });
-  if (fix.n) diag.log('karte', `${n} Pickelmal${n === 1 ? '' : 'e'} wieder ausgeblendet (3.9.6 hatte ${fix.n} eingeblendet)`);
+    await db.kvSet('fadeUndo398', { ...st, complete: true, n, checked: todo.length, missing: missing.length, doneAt: Date.now() });
+    diag.log('karte', `${n} von ${todo.length} geprüften Pickelmalen wieder ausgeblendet (nachgemessen; 3.9.6 hatte ${fix.n} eingeblendet${missing.length ? `, ${missing.length} Karten fehlten` : ''})`);
+  } finally { undoBusy = false; }
 }
 
 // ---------------------------------------------------------------------------

@@ -1,9 +1,16 @@
 // Bei jedem Update zusammen mit VERSION in sw.js erhöhen.
-export const APP_VERSION = '3.9.7';
+export const APP_VERSION = '3.9.8';
 
 // Neuerungen je Version – nach einem Update einmal angezeigt (neueste zuerst eintragen).
 // Sachlich und knapp formulieren, ohne persönliche Anrede.
 export const CHANGES = [
+  {
+    v: '3.9.8',
+    items: [
+      'Die von 3.9.6 wieder eingeblendeten Pickelmale werden vollständig wieder ausgeblendet. Das geschieht, sobald alle Karten neu berechnet sind (die App misst die Male dort nach).',
+      'Pickelmale behalten ihre Farbe, solange die Karten neu berechnet werden.',
+    ],
+  },
   {
     v: '3.9.7',
     items: [
