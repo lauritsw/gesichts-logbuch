@@ -45,7 +45,7 @@ function features(img, mask) {
     const qy = Math.floor(y / k) * L;
     for (let x = 0; x < M; x++) {
       const p = y * M + x;
-      if (mask[p] === -2) continue;
+      if (mask[p] <= -2) continue; // außerhalb; 3.9.6: obere Stirn (-3) nicht – dort kann Haar liegen
       const r = d[4 * p], g = d[4 * p + 1], b = d[4 * p + 2];
       if (r + g + b <= 45) continue; // nicht abgedeckt
       const q = qy + Math.floor(x / k);

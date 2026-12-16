@@ -6,14 +6,14 @@
 
 import * as db from './db.js';
 import { uid, onTrim, captureIdle } from './util.js';
-import { UV, TRI } from './facemesh-data.js';
+import { UVX as UV, TRIX as TRI, NTX, extendLm } from './meshx.js'; // 3.9.6: mit oberer Stirn
 import { loadPhotoCanvas, facingPerTriangle, measureSpot, blobToImageData } from './facemap.js';
 import { DETECT_MODEL, detectCanvas, loadDetector, releaseDetector } from './detect.js';
 import { ensureMap, zoneAt, pimplesAt, markKind, loadPimples } from './analysis.js';
 import { toRefFrame } from './align.js';
 import { loadSettings } from './settings.js';
 
-const NT = TRI.length / 3;
+const NT = NTX;
 const MIN_FACING = 0.3;   // schräger gesehene Stellen werden auf diesem Foto nicht übernommen
 const MERGE = 0.02;       // gleiche Stelle (Kartenanteil, etwa 2 % der Kartenbreite)
 const MAX_PER_SESSION = 25;
@@ -24,7 +24,8 @@ export const SUG_STATUS = { offen: 'offen', bestaetigt: 'bestaetigt', geaendert:
 // ---------- Foto → Karte ----------
 // Punkt (Pixel) auf einem Foto → Kartenkoordinaten u, v (0–1) über das Dreieck des
 // Gesichtsnetzes, das an dieser Stelle am direktesten zur Kamera zeigt.
-export function photoToMap(lm, W, H, facing, x, y) {
+export function photoToMap(lm0, W, H, facing, x, y) {
+  const lm = extendLm(lm0);
   let best = null;
   for (let t = 0; t < NT; t++) {
     const f = facing[t];

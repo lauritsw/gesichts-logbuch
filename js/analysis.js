@@ -107,20 +107,44 @@ async function getRef(sid, sig, own) {
   const sids = await db.photoSessionIds();
   if (ref) {
     const blob = await db.kvGet('mapRefImg');
+    // 3.9.6: neue Kartenversion → Bezugskarte aus derselben Serie neu bilden und an der alten ausrichten,
+    // damit alle Markierungen an ihrer Stelle bleiben
+    if (blob && (ref.mv || 5) !== MAP_VERSION && sids.has(ref.sid)) {
+      try {
+        const comp = ref.sid === sid ? own : (await composeSession(ref.sid, await db.getAllByIndex('photos', 'session', ref.sid), false)).comp;
+        if (comp) {
+          const mask = zoneMask();
+          let img = comp.imageData, field = null, px = 0;
+          const r = await alignToRef(img, await blobToImageData(blob), mask);
+          if (r.used) { img = await warpMap(img, r.field, mask); field = { ...r.field, dx: Array.from(r.field.dx), dy: Array.from(r.field.dy) }; px = Math.round(r.mean * MAP_SIZE); }
+          const b = await imageDataToBlob(img);
+          const rec = { ...ref, mv: MAP_VERSION, align: field };
+          await db.kvSet('mapRefImg', b);
+          await db.kvSet('mapRef', rec);
+          refImgCache = null;
+          diag.log('karte', `Bezugskarte ${ref.sid} für Kartenversion ${MAP_VERSION} neu gebildet${field ? `, an der alten ausgerichtet (${px} px)` : ''}`);
+          return { ...rec, blob: b };
+        }
+      } catch (e) { diag.log('karte', `Bezugskarte neu bilden fehlgeschlagen – ${diag.errText(e)}`); }
+    }
     if (blob) return { ...ref, blob };
     if (ref.sid === sid) {
       const b = await imageDataToBlob(own.imageData);
+      const rec = { ...ref, mv: MAP_VERSION, align: null };
       await db.kvSet('mapRefImg', b);
-      return { ...ref, blob: b };
+      await db.kvSet('mapRef', rec);
+      return { ...rec, blob: b };
     }
     if (sids.has(ref.sid)) {
       const photos = await db.getAllByIndex('photos', 'session', ref.sid);
       const cs = await composeSession(ref.sid, photos, false);
       if (cs.comp) {
         const b = await imageDataToBlob(cs.comp.imageData);
+        const rec = { ...ref, mv: MAP_VERSION, align: null };
         await db.kvSet('mapRefImg', b);
+        await db.kvSet('mapRef', rec);
         diag.log('karte', `Bezugskarte ${ref.sid} neu gebildet`);
-        return { ...ref, blob: b };
+        return { ...rec, blob: b };
       }
     }
     diag.log('karte', `Bezugskarte ${ref.sid} nicht mehr vorhanden – neue wird gewählt`);
@@ -145,7 +169,7 @@ async function getRef(sid, sig, own) {
     else { img = own.imageData; best = sid; }
   }
   const blob = await imageDataToBlob(img);
-  const rec = { sid: best, sig: refSig, at: Date.now() };
+  const rec = { sid: best, sig: refSig, at: Date.now(), mv: MAP_VERSION };
   await db.kvSet('mapRefImg', blob);
   await db.kvSet('mapRef', rec);
   diag.log('karte', `Bezugskarte gewählt: ${best}`);
@@ -174,7 +198,10 @@ async function buildMap(sid, { force = false } = {}) {
       await captureIdle();
       const ref = await getRef(sid, sig, comp);
       frame = ref.at;
-      if (!(ref.sid === sid && ref.sig === sig)) {
+      if (ref.sid === sid && ref.sig === sig) {
+        // die Bezugsserie selbst: so, wie die Bezugskarte gebildet wurde (3.9.6: ggf. an der alten ausgerichtet)
+        if (ref.align) { comp.imageData = await warpMap(comp.imageData, ref.align, zoneMask()); align = ref.align; }
+      } else {
         const mask = zoneMask();
         const r = await alignToRef(comp.imageData, await refImageData(ref), mask);
         alignInfo = { blocks: r.blocks, before: Math.round(r.before * 1000) / 1000, after: Math.round(r.after * 1000) / 1000, px: Math.round(r.mean * MAP_SIZE), used: r.used, ms: r.ms };
@@ -470,6 +497,24 @@ export function causesBefore(map, { days, sessions, productsById, firstUseMap })
   }
   return groups;
 }
+// 3.9.6: nur mögliche Reizquellen davor, kurz (Rasur, starke Wirkstoffe, neues Produkt) – ohne Produktliste
+export function irritantsBefore(map, ctx) {
+  const out = new Set();
+  const prev = addDaysStr(map.date, -1);
+  const parts = map.slot === 'abend' ? [[map.date, 'morgen'], [prev, 'abend']] : [[prev, 'abend'], [prev, 'morgen']];
+  for (const [date, slot] of parts) {
+    if (slot === 'morgen' && ctx.days.find((d) => d.date === date)?.rasur === true) out.add('Rasur');
+    const ses = ctx.sessions.find((x) => x.date === date && x.slot === slot);
+    for (const e of ses?.products || []) {
+      const p = ctx.productsById.get(e.id);
+      if (!p) continue;
+      for (const g of strongIn(p).keys()) out.add(STRONG_SHORT[g]);
+      const first = ctx.firstUseMap.get(e.id);
+      if (first && dayDiff(first, map.date) <= 5) out.add('neues Produkt');
+    }
+  }
+  return [...out];
+}
 export function causesText(groups) {
   return groups.map((g) => `${g.when}: ${g.items.join(', ')}`).join(' · ');
 }
@@ -482,6 +527,7 @@ export function zoneAt(u, v) {
   const x = Math.min(MAP_SIZE - 1, Math.max(0, Math.round(u * MAP_SIZE)));
   const y = Math.min(MAP_SIZE - 1, Math.max(0, Math.round(v * MAP_SIZE)));
   const z = mask[y * MAP_SIZE + x];
+  if (z === -3) return 'stirn'; // 3.9.6: obere Stirn (wird nicht gemessen, gehört aber zur Stirn)
   return z >= 0 ? ZONE_KEYS[z] : null;
 }
 
@@ -497,7 +543,8 @@ export function pimplesAt(pimples, date, slot = null) {
     if (p.deleted || p.firstDate > date) continue;
     if (slot === 'morgen' && p.firstDate === date && p.firstSlot === 'abend') continue;
     if (!p.healedDate || p.healedDate > date) active.push(p);
-    else if (p.markType !== 'kein Mal' && (!p.fadedDate || p.fadedDate > date)) marks.push(p); // noch nicht gemessen zählt als Mal
+    // 3.9.6: ein Mal bleibt, bis „Mal ist verschwunden“ gewählt wurde – die Messung blendet nichts mehr aus
+    else if (!p.fadedDate || p.fadedDate > date) marks.push(p);
   }
   return { active, marks };
 }
@@ -528,8 +575,14 @@ export function markKind(m) {
   return red && brown ? 'rot-braun' : red ? 'rot' : brown ? 'braun' : 'kein Mal';
 }
 
-// Pickelmale nachmessen (Morgenkarten bevorzugt, weil die Haut dann am ruhigsten ist)
+// Pickelmale nachmessen (Morgenkarten bevorzugt, weil die Haut dann am ruhigsten ist).
+// 3.9.6: Die Messung bestimmt nur noch die Farbe eines abgeheilten Pickels (rot/braun). Ausgeblendet
+// wird ein Mal nur, wenn „Mal ist verschwunden“ gewählt wurde. Vorher galt ein Mal als verschwunden,
+// sobald die Messung zweimal nacheinander (bei abgeheilten Pickeln schon einmal) keinen Unterschied
+// zur Umgebung fand – bei kleinen Malen reichte dafür eine Verschiebung um wenige Bildpunkte.
+const MARK_COLORS = ['rot', 'braun', 'rot-braun'];
 export async function updateMarks(pimples, maps) {
+  await restoreAutoFades(pimples);
   const changed = [];
   const have = new Set(maps.map((m) => m.sessionId));
   for (const p of pimples) {
@@ -553,38 +606,49 @@ export async function updateMarks(pimples, maps) {
       p.marks[m.sessionId] = r ? { date: m.date, ...r } : null;
       dirty = true;
     }
-    const series = Object.values(p.marks).filter(Boolean).sort((a, b) => a.date.localeCompare(b.date));
     if (p.kind === 'mal') {
-      // selbst markiert: Farbe bleibt wie gewählt; verblasst erst, wenn es einmal messbar war
-      // und danach zweimal hintereinander nicht mehr
+      // selbst markiert: Farbe bleibt wie gewählt
       if (p.markType !== p.markColor) { p.markType = p.markColor || 'rot'; dirty = true; }
-      const first = series.findIndex((x) => markKind(x) !== 'kein Mal');
-      if (first >= 0) {
-        for (let i = first + 1; i < series.length - 1; i++) {
-          if (markKind(series[i]) === 'kein Mal' && markKind(series[i + 1]) === 'kein Mal') {
-            if (p.fadedDate !== series[i].date) { p.fadedDate = series[i].date; dirty = true; }
-            break;
-          }
-        }
-      }
-    } else if (series.length) {
-      const kind = markKind(series[0]);
+    } else {
+      const series = Object.values(p.marks).filter(Boolean).sort((a, b) => a.date.localeCompare(b.date));
+      const kind = series.map(markKind).find((k) => MARK_COLORS.includes(k)) || null; // null = Farbe nicht messbar
       if (p.markType !== kind) { p.markType = kind; dirty = true; }
-      if (kind === 'kein Mal') {
-        if (p.fadedDate !== p.healedDate) { p.fadedDate = p.healedDate; dirty = true; }
-      } else {
-        for (let i = 1; i < series.length - 1; i++) {
-          if (markKind(series[i]) === 'kein Mal' && markKind(series[i + 1]) === 'kein Mal') {
-            p.fadedDate = series[i].date;
-            dirty = true;
-            break;
-          }
-        }
-      }
     }
     if (dirty) { await db.put('pimples', p); changed.push(p.id); }
   }
   return changed;
+}
+
+// 3.9.6 einmalig: Male, die die App früher selbst ausgeblendet hat, wieder einblenden.
+// Erkannt wird das daran, dass das gespeicherte Datum genau dem entspricht, was die alte Regel
+// aus den Messungen ergibt („Mal ist verschwunden“ war bei abgeheilten Pickeln ohne gemessenes Mal
+// gar nicht wählbar).
+function oldAutoFade(p) {
+  const series = Object.values(p.marks || {}).filter(Boolean).sort((a, b) => a.date.localeCompare(b.date));
+  const kinds = series.map(markKind);
+  if (p.kind !== 'mal' && p.markType === 'kein Mal') return p.healedDate;
+  let first = p.kind === 'mal' ? kinds.findIndex((k) => k !== 'kein Mal') : 0;
+  if (p.kind !== 'mal' && kinds[0] === 'kein Mal') return p.healedDate;
+  if (first < 0 || !series.length) return null;
+  for (let i = first + 1; i < series.length - 1; i++) if (kinds[i] === 'kein Mal' && kinds[i + 1] === 'kein Mal') return series[i].date;
+  return null;
+}
+let restored = false;
+async function restoreAutoFades(pimples) {
+  if (restored) return;
+  restored = true;
+  if (await db.kvGet('fadeFix396')) return;
+  let n = 0;
+  for (const p of pimples) {
+    if (p.deleted || !p.healedDate || !p.fadedDate) continue;
+    if (oldAutoFade(p) !== p.fadedDate) continue;
+    p.fadedDate = null;
+    if (p.markType === 'kein Mal') p.markType = null;
+    await db.put('pimples', p);
+    n++;
+  }
+  await db.kvSet('fadeFix396', { at: Date.now(), n });
+  if (n) diag.log('karte', `${n} Pickelmal${n > 1 ? 'e' : ''} wieder eingeblendet (vorher von der App selbst ausgeblendet)`);
 }
 
 // ---------------------------------------------------------------------------
@@ -866,7 +930,8 @@ export async function computeReport() {
   const fresh = live.filter((p) => !atStart(p));
   const healed = fresh.filter((p) => p.healedDate);
   const heal = healed.map((p) => dayDiff(p.firstDate, p.healedDate));
-  const faded = live.filter((p) => p.healedDate && p.fadedDate && p.markType && p.markType !== 'kein Mal'); // Verblassen ist auch beim Ausgangsstand messbar
+  // 3.9.6: „Mal ist verschwunden“ am Tag des Abheilens = kein Mal geblieben
+  const faded = live.filter((p) => p.healedDate && p.fadedDate && p.fadedDate > p.healedDate); // Verblassen ist auch beim Ausgangsstand messbar
   const fade = faded.map((p) => dayDiff(p.healedDate, p.fadedDate));
   const today = todayStr();
   const lastWeek = fresh.filter((p) => dayDiff(p.firstDate, today) < 7).length;
@@ -904,7 +969,7 @@ export async function computeReport() {
       active: live.filter((p) => !p.healedDate).length, total: live.length, lastWeek, before, spanDays,
       heal: heal.length ? { ...meanCI(heal), status: heal.length >= 8 && spanDays >= 28 ? 'belastbar' : 'Tendenz' } : null,
       fade: fade.length ? { ...meanCI(fade), status: fade.length >= 8 && spanDays >= 28 ? 'belastbar' : 'Tendenz' } : null,
-      marks: [...live, ...ownMarks].filter((p) => p.healedDate && p.markType && p.markType !== 'kein Mal' && !p.fadedDate).reduce((o, p) => { o[p.markType] = (o[p.markType] || 0) + 1; return o; }, {}),
+      marks: [...live, ...ownMarks].filter((p) => p.healedDate && !p.fadedDate).reduce((o, p) => { const t = p.kind === 'mal' ? (p.markColor || 'rot') : MARK_COLORS.includes(p.markType) ? p.markType : 'blass'; o[t] = (o[t] || 0) + 1; return o; }, {}),
       ownMarks: ownMarks.length,
       zones: zonesCount,
     },

@@ -1,9 +1,19 @@
 // Bei jedem Update zusammen mit VERSION in sw.js erhöhen.
-export const APP_VERSION = '3.9.5';
+export const APP_VERSION = '3.9.6';
 
 // Neuerungen je Version – nach einem Update einmal angezeigt (neueste zuerst eintragen).
 // Sachlich und knapp formulieren, ohne persönliche Anrede.
 export const CHANGES = [
+  {
+    v: '3.9.6',
+    items: [
+      'Pickelmale bleiben auf der Karte, bis „Mal ist verschwunden“ gewählt wird. Vorher hat die App Male ausgeblendet, wenn ihre Messung keinen Farbunterschied mehr fand – auch wenn sie noch zu sehen waren. So ausgeblendete Male sind wieder da.',
+      'Gesichtskarte reicht weiter die Stirn hinauf.',
+      'Gesichtskarte schärfer: Für jede Stelle wird das Foto mit den meisten Einzelheiten genommen (Seitenfotos sind oft unschärfer), und die Fotos werden genauer umgerechnet. Alle Karten werden dafür im Hintergrund neu berechnet.',
+      'Einflüsse: Benutzte Produkte, die noch nicht ausgewertet werden können, stehen jetzt unter „Noch nicht auswertbar“ – vorher fehlten sie dort teilweise.',
+      'Reizung: kürzer, ohne Produktlisten.',
+    ],
+  },
   {
     v: '3.9.5',
     items: [

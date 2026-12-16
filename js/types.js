@@ -9,7 +9,7 @@ export const TYPE_SOURCES = [
 // Ältere Einträge mit Art (Papel, Pustel …) bleiben gespeichert und erscheinen als „Pickel“.
 export const MARK_ITEMS = [
   { key: 'pi', kind: 'pickel', type: null, title: 'Pickel', short: 'Pickel', group: 'pickel',
-    text: 'Jeder Pickel, egal welcher Art. Wenn er abgeheilt ist: Markierung antippen und „Abgeheilt“ wählen – danach misst die App, ob ein Mal bleibt und wie es verblasst.' },
+    text: 'Jeder Pickel, egal welcher Art. Wenn er abgeheilt ist: Markierung antippen und „Abgeheilt“ wählen – die Stelle bleibt dann als Pickelmal markiert, bis „Mal ist verschwunden“ gewählt wird.' },
   { key: 'mr', kind: 'mal', type: 'Pickelmal', markColor: 'rot', title: 'Pickelmal rot', short: 'Pickelmal rot', group: 'mal-rot',
     text: 'Flacher Fleck nach einem Pickel, rosa, rot oder lila. Keine Narbe – verblasst von selbst, das kann aber ein Jahr oder länger dauern.' },
   { key: 'mb', kind: 'mal', type: 'Pickelmal', markColor: 'braun', title: 'Pickelmal braun', short: 'Pickelmal braun', group: 'mal-braun',
@@ -36,7 +36,7 @@ export function itemIcon(it, size = 34) {
 
 // Farbe des Markers auf der Karte; abgeheilte Pickel mit gemessenem Mal in Mal-Farbe
 export function markerClass(p) {
-  if (p?.kind !== 'mal' && p?.healedDate && ['rot', 'braun', 'rot-braun'].includes(p.markType)) {
+  if (p?.kind !== 'mal' && p?.healedDate) { // abgeheilter Pickel: Farbe aus der Messung, sonst rot
     return `mkr g-${p.markType === 'braun' ? 'mal-braun' : 'mal-rot'}`;
   }
   const it = itemFor(p);

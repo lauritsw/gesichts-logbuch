@@ -1152,11 +1152,12 @@ function openPimpleSheet(p, { date = state.date, onDone = null } = {}) {
   } else {
     const n = dayDiff(p.firstDate, p.healedDate);
     info = `Abgeheilt am ${fmtDayShort(p.healedDate)} nach ${n} Tag${n === 1 ? '' : 'en'}`;
-    if (p.markType && p.markType !== 'kein Mal') info += ` · Pickelmal: ${p.markType}${p.fadedDate ? `, verblasst am ${fmtDayShort(p.fadedDate)}` : ''}`;
+    if (['rot', 'braun', 'rot-braun'].includes(p.markType)) info += ` · Pickelmal: ${p.markType}`;
+    if (p.fadedDate) info += ` · Mal verschwunden am ${fmtDayShort(p.fadedDate)}`;
   }
   if (isMal) {
     const n = dayDiff(p.firstDate, d);
-    info = `Selbst markiert ${n === 0 ? 'heute' : `vor ${n} Tag${n === 1 ? '' : 'en'}`}${p.fadedDate ? `, verblasst am ${fmtDayShort(p.fadedDate)}` : ''}`;
+    info = `Selbst markiert ${n === 0 ? 'heute' : `vor ${n} Tag${n === 1 ? '' : 'en'}`}${p.fadedDate ? ` · Mal verschwunden am ${fmtDayShort(p.fadedDate)}` : ''}`;
   }
   const choices = isMal ? MARK_ITEMS.filter((x) => x.kind === 'mal') : [];
   const cur = itemFor(p);
@@ -1172,8 +1173,8 @@ function openPimpleSheet(p, { date = state.date, onDone = null } = {}) {
           + `<button class="btn block" data-pp="topickel">Doch noch ein Pickel</button>`
         : active
           ? `<button class="btn primary block" data-pp="healed">Abgeheilt (${esc(fmtDay(d))})</button>`
-          : `<button class="btn block" data-pp="unheal">Doch noch nicht abgeheilt</button>
-           ${p.markType && p.markType !== 'kein Mal' && !p.fadedDate ? `<button class="btn block" data-pp="faded">Mal ist verschwunden (${esc(fmtDay(d))})</button>` : ''}`}
+          : (!p.fadedDate ? `<button class="btn primary block" data-pp="faded">Mal ist verschwunden (${esc(fmtDay(d))})</button>` : `<button class="btn block" data-pp="unfade">Doch noch sichtbar</button>`)
+            + `<button class="btn block" data-pp="unheal">Doch noch nicht abgeheilt</button>`}
       <button class="btn ghost block" data-pp="delete" style="color:var(--warm)">Löschen</button>
     </div>`, { full: true });
   const done = () => { onDone?.(); };
@@ -1226,7 +1227,7 @@ function openPimpleSheet(p, { date = state.date, onDone = null } = {}) {
     }
     await db.put('pimples', p);
     closeSheet();
-    if (act === 'healed') toast('Als abgeheilt markiert – das Pickelmal wird ab jetzt gemessen');
+    if (act === 'healed') toast('Abgeheilt – bleibt als Pickelmal markiert, bis „Mal ist verschwunden“ gewählt wird');
     done();
     render();
   });
@@ -1370,6 +1371,7 @@ async function openMapViewer(startSid) {
 // ---------------------------------------------------------------------------
 const AN_TABS = { pickel: 'Pickel', einfluss: 'Einflüsse', roetung: 'Rötung', reizung: 'Reizung' };
 actions['an-tab'] = (el) => { state.anTab = el.dataset.v; render({ keepScroll: false }); };
+const STRONG_TAG = { 'Retinoid': 'Retinoid', 'Säure (BHA)': 'Salicylsäure', 'Fruchtsäure (AHA)': 'Fruchtsäure', 'Benzoylperoxid': 'Benzoylperoxid', Rasur: 'Rasur' };
 const LEGEND = '<p class="legend"><b>Tendenz</b> = erster Hinweis · <b>belastbar</b> = ab 4 Wochen Daten · Zusammenhänge, keine Beweise</p>';
 
 // Einflüsse: Zeitfenster je Faktor (lang für die Einzelheiten, kurz für die Hauptzeile)
@@ -1405,7 +1407,9 @@ async function influenceHtml(rep, photos, products) {
     <div class="card-sub">${inf.span ? `${inf.span} Tage` : ''}</div></div>`;
   if (inf.status === 'wenig') {
     h += `<p class="hint">Noch zu wenig Daten: ${inf.nIntervals} von ${MIN_INTERVALS} Zeiträumen zwischen zwei Fotoserien.</p>`;
-  } else {
+  }
+  if (inf.pending) h += `<p class="hint small">${inf.pending} Fotoserie${inf.pending === 1 ? ' zählt' : 'n zählen'} erst, wenn die Vorschläge dort geprüft sind.</p>`;
+  if (inf.status !== 'wenig') {
     const firstUseMap = kn.firstUse(L.sessions);
     const lastDate = L.maps.map((m) => m.date).sort().at(-1);
     for (const r of inf.rows) {
@@ -1538,35 +1542,44 @@ VIEWS.auswertung = async () => {
   }
 
   if (tab === 'reizung') {
+    // 3.9.6: kurz – je Ereignis eine Zeile, keine Produktlisten
+    const productsById = new Map(products.map((p) => [p.id, p]));
+    const firstUseMap = kn.firstUse(sessions);
+    const when = (date, slot) => `${fmtDayShort(date)} ${SLOT_LABEL[slot] || ''}`;
     h += `<section class="card"><div class="card-head"><div class="card-title">Röter als üblich</div><div class="card-sub">letzte 14 Tage</div></div>`;
-    if (!rep.events.length) h += `<p class="hint">Keine Rötung deutlich über deinem Grundton${rep.nMaps < 5 ? ' – der Grundton braucht noch ein paar Karten' : ''}.</p>`;
-    else h += rep.events.map((ev) => `<div class="res-row"><div class="res-main"><span>${esc(fmtDayShort(ev.map.date))} ${esc(SLOT_LABEL[ev.map.slot])}</span></div>
-      <div>${ev.zones.map(zoneIrrText).join(', ')}</div>
-      <div class="reason">${ev.causes.length ? `Davor – ${esc(an.causesText(ev.causes))}` : 'Davor nichts eingetragen'}</div></div>`).join('');
+    if (!rep.events.length) h += `<p class="hint">Keine Rötung deutlich über dem Grundton${rep.nMaps < 5 ? ' – der Grundton braucht noch ein paar Karten' : ''}.</p>`;
+    else h += rep.events.map((ev) => {
+      const zs = [...ev.zones].sort((a, b) => b.pct - a.pct);
+      const irr = an.irritantsBefore(ev.map, { days: rep.lists.days, sessions, productsById, firstUseMap });
+      return `<div class="res-row"><div class="res-main"><span>${esc(when(ev.map.date, ev.map.slot))}</span><b>${zs.map((z) => `${esc(ZONE_LABELS[z.zone])} +${fmtNum(z.pct, 0)} %`).join(', ')}</b></div>
+        ${irr.length ? `<div class="reason">davor: ${esc(irr.join(', '))}</div>` : ''}</div>`;
+    }).join('');
     h += `</section>`;
 
     const S = rep.strong;
     h += `<section class="card"><div class="card-head"><div class="card-title">Mehr neue Pickel als üblich</div><div class="card-sub">letzte 4 Wochen</div></div>`;
     if (!S.flares.length) h += `<p class="hint">Keine Fotoserie mit deutlich mehr neuen Pickeln.</p>`;
-    else h += S.flares.map((ev) => `<div class="res-row"><div class="res-main"><span>${esc(fmtDayShort(ev.date))} ${esc(SLOT_LABEL[ev.slot] || '')}</span></div><div class="small">${flareHtml(ev, { title: false })}</div></div>`).join('');
+    else h += S.flares.map((ev) => {
+      const a = ev.assessment;
+      const labels = ev.strong.map((g) => STRONG_TAG[g.group] || g.label);
+      let note = '';
+      if (a?.kind === 'reizung') note = `Haut gereizt${labels.length ? ` · davor: ${labels.join(', ')}` : ''}`;
+      else if (a?.kind === 'anfang') note = `${a.group} erst seit ${a.days} Tag${a.days === 1 ? '' : 'en'} – Anfangsverschlechterung möglich`;
+      else if (labels.length) note = `davor: ${labels.join(', ')}`;
+      return `<div class="res-row"><div class="res-main"><span>${esc(when(ev.date, ev.slot))}</span><b>${ev.n} neu · üblich ~${fmtNum(ev.expected)}</b></div>
+        ${note ? `<div class="reason">${esc(note)}</div>` : ''}</div>`;
+    }).join('');
     h += `</section>`;
 
-    const productsById = new Map(products.map((p) => [p.id, p]));
-    const ctx = { productsById, firstUseMap: kn.firstUse(sessions), feelings };
+    const ctx = { productsById, firstUseMap, feelings };
     const classified = new Map(feelings.map((f) => [f.id, kn.classifyFeeling(f, ctx)]));
     const sus = kn.ingredientSuspicion({ products, sessions, feelings, classified });
     h += `<section class="card"><div class="card-head"><div class="card-title">Inhaltsstoff-Verdacht</div></div>`;
-    if (sus.status === 'none') h += `<p class="hint">Noch keine Reizung eingetragen, die über die bekannten Reaktionen eines Wirkstoffs hinausgeht.</p>`;
-    else {
-      h += `<div class="res-row"><div class="res-main"><span>Reizung nach</span></div><div class="reason">${esc(sus.irritated.join(', '))}</div></div>`;
-      if (sus.tolerated.length) h += `<div class="res-row"><div class="res-main"><span>Gut vertragen</span></div><div class="reason">${esc(sus.tolerated.join(', '))}</div></div>`;
-      if (sus.status === 'suspects') {
-        h += `<div class="res-row"><div class="res-main"><span>Verdacht</span><b>${esc(sus.suspects.map((x) => x.ing.name).join(', '))}</b></div>
-          <div class="reason">${sus.weak ? 'Noch schwach (nur ein gereiztes Produkt). ' : ''}Zum Prüfen ein Produkt ohne ${esc(sus.suspects[0].ing.name)} ausprobieren.</div></div>`;
-      } else {
-        h += `<p class="hint small">Kein Inhaltsstoff steckt in allen gereizten Produkten und fehlt in den gut vertragenen.</p>`;
-      }
-    }
+    if (sus.status === 'none') h += `<p class="hint">Noch kein Verdacht.</p>`;
+    else if (sus.status === 'suspects') {
+      h += `<div class="res-row"><div class="res-main"><span>Verdacht</span><b>${esc(sus.suspects.map((x) => x.ing.name).join(', '))}</b></div>
+        <div class="reason">${sus.weak ? 'noch schwach · ' : ''}Zum Prüfen ein Produkt ohne ${esc(sus.suspects[0].ing.name)} ausprobieren.</div></div>`;
+    } else h += `<p class="hint">Kein Inhaltsstoff, der in allen Produkten mit Reizung steckt.</p>`;
     h += `</section>`;
   }
   return h;

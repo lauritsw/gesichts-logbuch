@@ -33,6 +33,7 @@ const dayNum = (date) => Math.round(Date.parse(`${date}T00:00:00Z`) / 86400000);
 const blockOf = (date, slot) => dayNum(date) * 2 + (slot === 'abend' ? 1 : 0);
 const blockDate = (b) => new Date(Math.floor(b / 2) * 86400000).toISOString().slice(0, 10);
 const blockSlot = (b) => (b % 2 ? 'abend' : 'morgen');
+const fmtD = (s) => { const [, m, d] = s.split('-').map(Number); return `${d}.${m}.`; };
 const ZUCKER_V = { wenig: 0, mittel: 0.5, viel: 1 };
 const DAY_FACTORS = new Set(['rasur', 'sport', 'zucker']); // gelten für den Tag-Block (Morgen → Abend)
 
@@ -160,9 +161,10 @@ export function buildData({ sessions, days, photos, pimples, suggestions = [], p
   };
   // beobachtete Serien: Karte vorhanden, keine offenen Vorschläge
   const obsSet = new Set();
+  let pending = 0;
   for (const m of maps) {
     const sid = m.sessionId || `${m.date}_${m.slot}`;
-    if (openBy.has(sid)) continue;
+    if (openBy.has(sid)) { pending++; continue; }
     obsSet.add(blockOf(m.date, m.slot));
   }
   // 3.9.1: Beginn = erste Serie, bei der markiert oder geprüft wurde. Dort werden alle schon vorhandenen
@@ -186,7 +188,7 @@ export function buildData({ sessions, days, photos, pimples, suggestions = [], p
     if (b - a > MAX_GAP_BLOCKS) continue;
     intervalsRaw.push({ from: a, to: b, y: newAt.get(b) || 0 });
   }
-  if (!intervalsRaw.length) return { intervals: [], blocks: [], factors: [], span: 0 };
+  if (!intervalsRaw.length) return { intervals: [], blocks: [], factors: [], span: 0, pending };
   const first = intervalsRaw[0].from, last = intervalsRaw.at(-1).to;
   // Ereignisse je Block (auch vor dem ersten Zeitraum, für „später“)
   const evAt = new Map(); // Block → { known: bool, items: Map(faktor → Wert), unknown: Set(Gruppe) }
@@ -263,7 +265,7 @@ export function buildData({ sessions, days, photos, pimples, suggestions = [], p
     }
   }
   const span = Math.floor(last / 2) - Math.floor(first / 2);
-  return { intervals: intervalsRaw, blocks, factorIds, used, span, first, last };
+  return { intervals: intervalsRaw, blocks, factorIds, used, span, first, last, pending };
 }
 
 // ---------------------------------------------------------------------------
@@ -272,7 +274,7 @@ export function buildData({ sessions, days, photos, pimples, suggestions = [], p
 export function influenceReport(input) {
   const data = buildData(input);
   const { intervals, blocks, factorIds = [], used = new Map(), span } = data;
-  const out = { nIntervals: intervals.length, span, rows: [], skipped: [], nNew: intervals.reduce((s, i) => s + i.y, 0) };
+  const out = { nIntervals: intervals.length, span, rows: [], skipped: [], nNew: intervals.reduce((s, i) => s + i.y, 0), pending: data.pending || 0 };
   if (intervals.length < MIN_INTERVALS) { out.status = 'wenig'; return out; }
 
   // Eignung: je Tageszeit genug Blöcke mit und ohne (bei Tagesfaktoren die passende Tageszeit)
@@ -296,6 +298,25 @@ export function influenceReport(input) {
       continue;
     }
     elig.push({ id: f, members: [f], label: info.label, kind: info.kind, product: info.product, nExp, nNot, slots: slotsOk });
+  }
+  // 3.9.6: Produkte, die benutzt wurden, aber in keinem ausgewerteten Zeitraum vorkommen, trotzdem nennen
+  // (vorher fehlten sie ganz – z. B. ein Produkt, das erst nach der letzten ausgewerteten Fotoserie dazukam)
+  if ((input.settings?.inputs || {}).pflege !== false) {
+    const byId = new Map(input.products.map((p) => [p.id, p]));
+    const uses = new Map();
+    for (const ses of input.sessions) for (const e of ses.products || []) {
+      const pr = byId.get(e.id);
+      if (!pr || used.has(`p:${pr.id}`)) continue;
+      if (!uses.has(pr.id)) uses.set(pr.id, { pr, bs: [] });
+      uses.get(pr.id).bs.push(blockOf(ses.date, ses.slot));
+    }
+    for (const { pr, bs } of uses.values()) {
+      const lo = Math.min(...bs), hi = Math.max(...bs);
+      const why = lo >= data.last ? `erst ab ${fmtD(blockDate(lo))} benutzt – danach noch keine ausgewertete Fotoserie`
+        : hi < data.first - LAG_BLOCKS ? 'nur vor Beginn der Auswertung benutzt'
+          : 'nur an Tagen ohne ausgewertete Fotoserie benutzt';
+      out.skipped.push({ id: `p:${pr.id}`, label: pr.name, kind: pr.type === 'Reinigung' ? 'reinigung' : 'produkt', why, nExp: 0 });
+    }
   }
   // Fast immer gemeinsam benutzt → zusammenfassen (sonst nicht trennbar)
   const vec = (fs) => blocks.map((bl) => { let v = 0; for (const f of fs) { const x = bl.direct.get(f); if (x) v = Math.max(v, x); } return v; });
