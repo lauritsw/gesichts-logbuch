@@ -1,9 +1,17 @@
 // Bei jedem Update zusammen mit VERSION in sw.js erhöhen.
-export const APP_VERSION = '3.9.6';
+export const APP_VERSION = '3.9.7';
 
 // Neuerungen je Version – nach einem Update einmal angezeigt (neueste zuerst eintragen).
 // Sachlich und knapp formulieren, ohne persönliche Anrede.
 export const CHANGES = [
+  {
+    v: '3.9.7',
+    items: [
+      'Gesichtskarte wird wieder wie vor 3.9.6 zusammengesetzt (3.9.6 nahm teils das falsche Foto – z. B. Stücke der Augenbraue an der Schläfe). Alle Karten werden im Hintergrund neu berechnet.',
+      'Obere Stirn: kleineres Stück und nicht mehr gestreckt; wo kein Foto die Stelle zeigt, weiß statt schwarz.',
+      'Die von 3.9.6 wieder eingeblendeten Pickelmale sind wieder ausgeblendet. Ab jetzt blendet die App aber keine Male mehr selbst aus – nur über „Mal ist verschwunden“.',
+    ],
+  },
   {
     v: '3.9.6',
     items: [

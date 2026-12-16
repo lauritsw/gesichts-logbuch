@@ -107,22 +107,20 @@ async function getRef(sid, sig, own) {
   const sids = await db.photoSessionIds();
   if (ref) {
     const blob = await db.kvGet('mapRefImg');
-    // 3.9.6: neue Kartenversion → Bezugskarte aus derselben Serie neu bilden und an der alten ausrichten,
-    // damit alle Markierungen an ihrer Stelle bleiben
+    // neue Kartenversion → Bezugskarte aus derselben Serie neu bilden. 3.9.7: ohne Ausrichten – so
+    // entsteht sie genau wie ursprünglich (gleicher Rahmen, alle Markierungen bleiben an ihrer Stelle).
+    // 3.9.6 hatte sie an der alten ausgerichtet; war die 3.9.6-Karte falsch zusammengesetzt, wäre sie
+    // es sonst weiter.
     if (blob && (ref.mv || 5) !== MAP_VERSION && sids.has(ref.sid)) {
       try {
         const comp = ref.sid === sid ? own : (await composeSession(ref.sid, await db.getAllByIndex('photos', 'session', ref.sid), false)).comp;
         if (comp) {
-          const mask = zoneMask();
-          let img = comp.imageData, field = null, px = 0;
-          const r = await alignToRef(img, await blobToImageData(blob), mask);
-          if (r.used) { img = await warpMap(img, r.field, mask); field = { ...r.field, dx: Array.from(r.field.dx), dy: Array.from(r.field.dy) }; px = Math.round(r.mean * MAP_SIZE); }
-          const b = await imageDataToBlob(img);
-          const rec = { ...ref, mv: MAP_VERSION, align: field };
+          const b = await imageDataToBlob(comp.imageData);
+          const rec = { ...ref, mv: MAP_VERSION, align: null };
           await db.kvSet('mapRefImg', b);
           await db.kvSet('mapRef', rec);
           refImgCache = null;
-          diag.log('karte', `Bezugskarte ${ref.sid} für Kartenversion ${MAP_VERSION} neu gebildet${field ? `, an der alten ausgerichtet (${px} px)` : ''}`);
+          diag.log('karte', `Bezugskarte ${ref.sid} für Kartenversion ${MAP_VERSION} neu gebildet`);
           return { ...rec, blob: b };
         }
       } catch (e) { diag.log('karte', `Bezugskarte neu bilden fehlgeschlagen – ${diag.errText(e)}`); }
@@ -582,7 +580,7 @@ export function markKind(m) {
 // zur Umgebung fand – bei kleinen Malen reichte dafür eine Verschiebung um wenige Bildpunkte.
 const MARK_COLORS = ['rot', 'braun', 'rot-braun'];
 export async function updateMarks(pimples, maps) {
-  await restoreAutoFades(pimples);
+  await undoRestore(pimples);
   const changed = [];
   const have = new Set(maps.map((m) => m.sessionId));
   for (const p of pimples) {
@@ -619,36 +617,41 @@ export async function updateMarks(pimples, maps) {
   return changed;
 }
 
-// 3.9.6 einmalig: Male, die die App früher selbst ausgeblendet hat, wieder einblenden.
-// Erkannt wird das daran, dass das gespeicherte Datum genau dem entspricht, was die alte Regel
-// aus den Messungen ergibt („Mal ist verschwunden“ war bei abgeheilten Pickeln ohne gemessenes Mal
-// gar nicht wählbar).
+// 3.9.7 einmalig: 3.9.6 hat Male wieder eingeblendet, die die App früher selbst ausgeblendet hatte –
+// das brachte viele doppelt zurück (an derselben Stelle war inzwischen neu markiert). Auf Wunsch von
+// Laurits zurückgenommen: Wieder ausgeblendet wird, was die alte Regel aus den Messungen ausblenden
+// würde – mit genau dem Datum von damals. „Mal ist verschwunden“, das seit 3.9.6 gewählt wurde, bleibt.
+// Ab jetzt blendet die Messung weiterhin nichts mehr selbst aus.
 function oldAutoFade(p) {
   const series = Object.values(p.marks || {}).filter(Boolean).sort((a, b) => a.date.localeCompare(b.date));
+  if (!series.length) return null;
   const kinds = series.map(markKind);
-  if (p.kind !== 'mal' && p.markType === 'kein Mal') return p.healedDate;
-  let first = p.kind === 'mal' ? kinds.findIndex((k) => k !== 'kein Mal') : 0;
   if (p.kind !== 'mal' && kinds[0] === 'kein Mal') return p.healedDate;
-  if (first < 0 || !series.length) return null;
+  const first = p.kind === 'mal' ? kinds.findIndex((k) => k !== 'kein Mal') : 0;
+  if (first < 0) return null;
   for (let i = first + 1; i < series.length - 1; i++) if (kinds[i] === 'kein Mal' && kinds[i + 1] === 'kein Mal') return series[i].date;
   return null;
 }
-let restored = false;
-async function restoreAutoFades(pimples) {
-  if (restored) return;
-  restored = true;
-  if (await db.kvGet('fadeFix396')) return;
+let undone = false;
+async function undoRestore(pimples) {
+  if (undone) return;
+  undone = true;
+  const fix = await db.kvGet('fadeFix396');
+  if (!fix || await db.kvGet('fadeUndo397')) return;
   let n = 0;
-  for (const p of pimples) {
-    if (p.deleted || !p.healedDate || !p.fadedDate) continue;
-    if (oldAutoFade(p) !== p.fadedDate) continue;
-    p.fadedDate = null;
-    if (p.markType === 'kein Mal') p.markType = null;
-    await db.put('pimples', p);
-    n++;
+  if (fix.n > 0) {
+    for (const p of pimples) {
+      if (p.deleted || !p.healedDate || p.fadedDate) continue;
+      const f = oldAutoFade(p);
+      if (!f) continue;
+      p.fadedDate = f;
+      if (p.kind !== 'mal' && f === p.healedDate) p.markType = 'kein Mal';
+      await db.put('pimples', p);
+      n++;
+    }
   }
-  await db.kvSet('fadeFix396', { at: Date.now(), n });
-  if (n) diag.log('karte', `${n} Pickelmal${n > 1 ? 'e' : ''} wieder eingeblendet (vorher von der App selbst ausgeblendet)`);
+  await db.kvSet('fadeUndo397', { at: Date.now(), n, restored: fix.n });
+  if (fix.n) diag.log('karte', `${n} Pickelmal${n === 1 ? '' : 'e'} wieder ausgeblendet (3.9.6 hatte ${fix.n} eingeblendet)`);
 }
 
 // ---------------------------------------------------------------------------
