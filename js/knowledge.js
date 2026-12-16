@@ -73,10 +73,21 @@ function daysBetween(a, b) {
   return Math.round((Date.UTC(pb[0], pb[1] - 1, pb[2]) - Date.UTC(pa[0], pa[1] - 1, pa[2])) / 86400000);
 }
 
-// Erste Anwendung je Produkt
+// Erste Anwendung je Produkt – nur, wenn sie wirklich ein Anfang ist.
+// 3.9.9: Was in den ersten 14 Tagen der Pflege-Einträge auftaucht, wurde sehr wahrscheinlich schon vor
+// der App benutzt (neu ist die App, nicht das Produkt). Für solche Produkte ist der Beginn unbekannt:
+// kein Eintrag → nicht „neu“, keine „erst seit … Tagen“-Hinweise. Vorher galt jedes Produkt in den ersten
+// Tagen als neu.
+export const NEW_GRACE_DAYS = 14;
 export function firstUse(sessions) {
   const m = new Map();
-  for (const s of sessions) for (const e of s.products || []) if (!m.has(e.id) || s.date < m.get(e.id)) m.set(e.id, s.date);
+  let start = null;
+  for (const s of sessions) {
+    if (!(s.products?.length) && s.water !== true) continue;
+    if (!start || s.date < start) start = s.date;
+    for (const e of s.products || []) if (!m.has(e.id) || s.date < m.get(e.id)) m.set(e.id, s.date);
+  }
+  if (start) for (const [id, d] of [...m]) if (daysBetween(start, d) < NEW_GRACE_DAYS) m.delete(id);
   return m;
 }
 
@@ -87,8 +98,9 @@ export function classifyFeeling(entry, { productsById, firstUseMap, feelings }) 
   const product = entry.productId ? productsById.get(entry.productId) : null;
   if (!product) return { stage: 'beobachten', reason: 'Kein Produkt zugeordnet – im Blick behalten.' };
   const ings = product.ingredients || [];
-  const start = firstUseMap.get(product.id) || entry.date;
-  const weeks = daysBetween(start, entry.date) / 7;
+  // Beginn unbekannt (schon vor der App benutzt) → keine Aussage über die Eingewöhnung
+  const start = firstUseMap.get(product.id) || null;
+  const weeks = start ? daysBetween(start, entry.date) / 7 : null;
 
   // Hält es an oder wird es stärker? (gleiches Produkt, gleiche Art, letzte 7 Tage)
   const similar = feelings
@@ -103,7 +115,8 @@ export function classifyFeeling(entry, { productsById, firstUseMap, feelings }) 
     if (!r.arts.includes(entry.art)) continue;
     hits.push(r);
   }
-  const expected = hits.find((r) => r.expected && weeks <= r.weeks);
+  // Reaktionen ohne Zeitgrenze (z. B. BHA) gelten auch bei unbekanntem Beginn als erwartet
+  const expected = hits.find((r) => r.expected && (r.weeks === Infinity || (weeks != null && weeks <= r.weeks)));
   if (expected && entry.staerke !== 'stark' && !rising) {
     return { stage: 'erwartet', reason: `${expected.label}: ${expected.text}`, source: SOURCES[expected.source] };
   }
@@ -112,7 +125,7 @@ export function classifyFeeling(entry, { productsById, firstUseMap, feelings }) 
     const r = hits[0];
     return { stage: 'beobachten', reason: r ? `Stark – stärker als für ${r.label} typisch.` : 'Stark – im Blick behalten.', source: r ? SOURCES[r.source] : undefined };
   }
-  if (expected === undefined && hits.some((r) => r.expected)) {
+  if (weeks != null && expected === undefined && hits.some((r) => r.expected)) {
     const r = hits.find((x) => x.expected);
     return { stage: 'beobachten', reason: `${r.label}: Die Eingewöhnung (${r.weeks} Wochen) ist vorbei, die Reaktion hält aber an.`, source: SOURCES[r.source] };
   }

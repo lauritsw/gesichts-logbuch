@@ -1,31 +1,36 @@
 // Bei jedem Update zusammen mit VERSION in sw.js erhöhen.
-export const APP_VERSION = '3.9.8';
+export const APP_VERSION = '3.9.9';
 
 // Neuerungen je Version – nach einem Update einmal angezeigt (neueste zuerst eintragen).
 // Sachlich und knapp formulieren, ohne persönliche Anrede.
 export const CHANGES = [
   {
+    v: '3.9.9',
+    items: [
+      'Pickel abheilen: „Abgeheilt, Pickelmal bleibt“ oder „Abgeheilt ohne Mal“.',
+      'Einflüsse: Der Hinweis auf noch zu prüfende Vorschläge zählt nur Serien, die sich noch prüfen lassen.',
+      'Einflüsse: Alle Produkte stehen in der Liste; nicht auswertbare mit kurzem Grund.',
+      'Ein Produkt gilt erst als neu, wenn es frühestens 14 Tage nach dem ersten Pflege-Eintrag dazukommt.',
+    ],
+  },
+  {
     v: '3.9.8',
     items: [
-      'Die von 3.9.6 wieder eingeblendeten Pickelmale werden vollständig wieder ausgeblendet. Das geschieht, sobald alle Karten neu berechnet sind (die App misst die Male dort nach).',
-      'Pickelmale behalten ihre Farbe, solange die Karten neu berechnet werden.',
+      'Fehler aus 3.9.6 behoben: Die dort wieder eingeblendeten Pickelmale werden auf den neu berechneten Karten nachgemessen und wieder ausgeblendet.',
     ],
   },
   {
     v: '3.9.7',
     items: [
-      'Gesichtskarte wird wieder wie vor 3.9.6 zusammengesetzt (3.9.6 nahm teils das falsche Foto – z. B. Stücke der Augenbraue an der Schläfe). Alle Karten werden im Hintergrund neu berechnet.',
-      'Obere Stirn: kleineres Stück und nicht mehr gestreckt; wo kein Foto die Stelle zeigt, weiß statt schwarz.',
-      'Die von 3.9.6 wieder eingeblendeten Pickelmale sind wieder ausgeblendet. Ab jetzt blendet die App aber keine Male mehr selbst aus – nur über „Mal ist verschwunden“.',
+      'Gesichtskarte reicht ein Stück weiter die Stirn hinauf.',
+      'Fotos werden genauer auf die Karte umgerechnet (etwas schärfer). Alle Karten werden dafür im Hintergrund neu berechnet.',
     ],
   },
   {
     v: '3.9.6',
     items: [
-      'Pickelmale bleiben auf der Karte, bis „Mal ist verschwunden“ gewählt wird. Vorher hat die App Male ausgeblendet, wenn ihre Messung keinen Farbunterschied mehr fand – auch wenn sie noch zu sehen waren. So ausgeblendete Male sind wieder da.',
-      'Gesichtskarte reicht weiter die Stirn hinauf.',
-      'Gesichtskarte schärfer: Für jede Stelle wird das Foto mit den meisten Einzelheiten genommen (Seitenfotos sind oft unschärfer), und die Fotos werden genauer umgerechnet. Alle Karten werden dafür im Hintergrund neu berechnet.',
-      'Einflüsse: Benutzte Produkte, die noch nicht ausgewertet werden können, stehen jetzt unter „Noch nicht auswertbar“ – vorher fehlten sie dort teilweise.',
+      'Pickelmale bleiben auf der Karte, bis „Mal ist verschwunden“ gewählt wird. Vorher hat die App Male selbst ausgeblendet, wenn ihre Messung keinen Farbunterschied mehr fand.',
+      'Einflüsse: Benutzte Produkte, die noch nicht ausgewertet werden können, stehen unter „Noch nicht auswertbar“.',
       'Reizung: kürzer, ohne Produktlisten.',
     ],
   },

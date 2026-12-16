@@ -1017,7 +1017,7 @@ export async function computeReport() {
       active: live.filter((p) => !p.healedDate).length, total: live.length, lastWeek, before, spanDays,
       heal: heal.length ? { ...meanCI(heal), status: heal.length >= 8 && spanDays >= 28 ? 'belastbar' : 'Tendenz' } : null,
       fade: fade.length ? { ...meanCI(fade), status: fade.length >= 8 && spanDays >= 28 ? 'belastbar' : 'Tendenz' } : null,
-      marks: [...live, ...ownMarks].filter((p) => p.healedDate && !p.fadedDate).reduce((o, p) => { const t = p.kind === 'mal' ? (p.markColor || 'rot') : MARK_COLORS.includes(p.markType) ? p.markType : 'blass'; o[t] = (o[t] || 0) + 1; return o; }, {}),
+      marks: [...live, ...ownMarks].filter((p) => p.healedDate && !p.fadedDate).reduce((o, p) => { const t = p.kind === 'mal' ? (p.markColor || 'rot') : MARK_COLORS.includes(p.markType) ? p.markType : 'ohne Farbangabe'; o[t] = (o[t] || 0) + 1; return o; }, {}),
       ownMarks: ownMarks.length,
       zones: zonesCount,
     },

@@ -146,6 +146,9 @@ export function buildData({ sessions, days, photos, pimples, suggestions = [], p
   // wurden (die spätere Serie fand dieselbe Stelle, bevor diese geprüft war). Vorher stand hier
   // fälschlich s.session statt s.sessionId – offene Vorschläge wurden gar nicht berücksichtigt.
   const openBy = new Set(suggestions.filter((s) => s.status === 'offen' || s.status === 'ueberholt').map((s) => s.sessionId));
+  // 3.9.9: Hinweis „zählt erst nach dem Prüfen“ nur für Serien, die man noch prüfen kann („überholt“ ist
+  // in einer späteren Serie geprüft worden – diese Serie bleibt unbekannt und wird übersprungen)
+  const reviewable = new Set(suggestions.filter((s) => s.status === 'offen').map((s) => s.sessionId));
   // Zeitpunkt jeder Fotoserie (Median der Aufnahmezeiten)
   const takenBy = new Map();
   for (const ph of photos) {
@@ -164,7 +167,7 @@ export function buildData({ sessions, days, photos, pimples, suggestions = [], p
   let pending = 0;
   for (const m of maps) {
     const sid = m.sessionId || `${m.date}_${m.slot}`;
-    if (openBy.has(sid)) { pending++; continue; }
+    if (openBy.has(sid)) { if (reviewable.has(sid)) pending++; continue; }
     obsSet.add(blockOf(m.date, m.slot));
   }
   // 3.9.1: Beginn = erste Serie, bei der markiert oder geprüft wurde. Dort werden alle schon vorhandenen
@@ -292,9 +295,11 @@ export function influenceReport(input) {
     const nExp = cnt.morgen[0] + cnt.abend[0], nNot = cnt.morgen[1] + cnt.abend[1];
     const info = used.get(f);
     if (!ok) {
-      const why = nExp < MIN_EXP ? `erst ${nExp}× in den ausgewerteten Zeiträumen`
+      const rare = nExp < MIN_EXP;
+      const why = rare ? `erst ${nExp}× in den ausgewerteten Zeiträumen`
         : `fast immer benutzt – zum Vergleich fehlen ${cnt.abend[0] >= cnt.morgen[0] ? 'Abende' : 'Morgen'} ohne`;
-      out.skipped.push({ id: f, label: info.label, kind: info.kind, why, nExp });
+      const short = rare ? `erst ${nExp}× – zu selten` : info.kind === 'tag' ? 'fast jeden Tag' : 'fast immer benutzt';
+      out.skipped.push({ id: f, label: info.label, kind: info.kind, why, short, nExp });
       continue;
     }
     elig.push({ id: f, members: [f], label: info.label, kind: info.kind, product: info.product, nExp, nNot, slots: slotsOk });
@@ -312,12 +317,23 @@ export function influenceReport(input) {
     }
     for (const { pr, bs } of uses.values()) {
       const lo = Math.min(...bs), hi = Math.max(...bs);
-      const why = lo >= data.last ? `erst ab ${fmtD(blockDate(lo))} benutzt – danach noch keine ausgewertete Fotoserie`
-        : hi < data.first - LAG_BLOCKS ? 'nur vor Beginn der Auswertung benutzt'
-          : 'nur an Tagen ohne ausgewertete Fotoserie benutzt';
-      out.skipped.push({ id: `p:${pr.id}`, label: pr.name, kind: pr.type === 'Reinigung' ? 'reinigung' : 'produkt', why, nExp: 0 });
+      const after = lo >= data.last, before = hi < data.first - LAG_BLOCKS;
+      const why = after ? `erst ab ${fmtD(blockDate(lo))} benutzt – danach noch keine ausgewertete Fotoserie`
+        : before ? 'nur vor Beginn der Auswertung benutzt'
+          : 'nur vor Beginn und nach der letzten ausgewerteten Fotoserie benutzt';
+      const short = after ? `erst seit ${fmtD(blockDate(lo))}` : before ? 'nur vor Beginn benutzt' : 'außerhalb der Zeiträume';
+      out.skipped.push({ id: `p:${pr.id}`, label: pr.name, kind: pr.type === 'Reinigung' ? 'reinigung' : 'produkt', why, short, nExp: 0 });
+    }
+    // 3.9.9: jedes Produkt der Liste erscheint – auch eins, das noch nie in der Pflege angetippt wurde
+    const listed = new Set([...elig.map((f) => f.id), ...out.skipped.map((x) => x.id)]);
+    for (const pr of input.products) {
+      if (pr.archived || listed.has(`p:${pr.id}`)) continue;
+      out.skipped.push({ id: `p:${pr.id}`, label: pr.name, kind: pr.type === 'Reinigung' ? 'reinigung' : 'produkt',
+        why: 'noch in keiner Pflege eingetragen', short: 'noch nie eingetragen', nExp: 0 });
     }
   }
+  // Produkte zuerst, Rasur/Sport/Zucker danach, sonst alphabetisch
+  out.skipped.sort((a, b) => Number(a.kind === 'tag') - Number(b.kind === 'tag') || a.label.localeCompare(b.label, 'de'));
   // Fast immer gemeinsam benutzt → zusammenfassen (sonst nicht trennbar)
   const vec = (fs) => blocks.map((bl) => { let v = 0; for (const f of fs) { const x = bl.direct.get(f); if (x) v = Math.max(v, x); } return v; });
   const corr = (a, b) => {

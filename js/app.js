@@ -1153,7 +1153,7 @@ function openPimpleSheet(p, { date = state.date, onDone = null } = {}) {
     const n = dayDiff(p.firstDate, p.healedDate);
     info = `Abgeheilt am ${fmtDayShort(p.healedDate)} nach ${n} Tag${n === 1 ? '' : 'en'}`;
     if (['rot', 'braun', 'rot-braun'].includes(p.markType)) info += ` · Pickelmal: ${p.markType}`;
-    if (p.fadedDate) info += ` · Mal verschwunden am ${fmtDayShort(p.fadedDate)}`;
+    if (p.fadedDate) info += p.fadedDate === p.healedDate ? ' · ohne Mal' : ` · Mal verschwunden am ${fmtDayShort(p.fadedDate)}`;
   }
   if (isMal) {
     const n = dayDiff(p.firstDate, d);
@@ -1172,7 +1172,8 @@ function openPimpleSheet(p, { date = state.date, onDone = null } = {}) {
         ? (!p.fadedDate ? `<button class="btn primary block" data-pp="faded">Mal ist verschwunden (${esc(fmtDay(d))})</button>` : `<button class="btn block" data-pp="unfade">Doch noch sichtbar</button>`)
           + `<button class="btn block" data-pp="topickel">Doch noch ein Pickel</button>`
         : active
-          ? `<button class="btn primary block" data-pp="healed">Abgeheilt (${esc(fmtDay(d))})</button>`
+          ? `<button class="btn primary block" data-pp="healed">Abgeheilt, Pickelmal bleibt (${esc(fmtDay(d))})</button>`
+            + `<button class="btn block" data-pp="healednomark">Abgeheilt ohne Mal (${esc(fmtDay(d))})</button>`
           : (!p.fadedDate ? `<button class="btn primary block" data-pp="faded">Mal ist verschwunden (${esc(fmtDay(d))})</button>` : `<button class="btn block" data-pp="unfade">Doch noch sichtbar</button>`)
             + `<button class="btn block" data-pp="unheal">Doch noch nicht abgeheilt</button>`}
       <button class="btn ghost block" data-pp="delete" style="color:var(--warm)">Löschen</button>
@@ -1214,6 +1215,8 @@ function openPimpleSheet(p, { date = state.date, onDone = null } = {}) {
       return;
     }
     if (act === 'healed') { p.healedDate = d < p.firstDate ? p.firstDate : d; p.marks = {}; p.markType = null; p.fadedDate = null; }
+    // 3.9.9: ohne bleibendes Mal – sonst bliebe jede abgeheilte Stelle als Pickelmal stehen, bis man sie wegtippt
+    if (act === 'healednomark') { p.healedDate = d < p.firstDate ? p.firstDate : d; p.marks = {}; p.markType = 'kein Mal'; p.fadedDate = p.healedDate; }
     if (act === 'unheal') (await import('./analysis.js')).unheal(p);
     if (act === 'faded') p.fadedDate = d;
     if (act === 'unfade') p.fadedDate = null;
@@ -1227,7 +1230,8 @@ function openPimpleSheet(p, { date = state.date, onDone = null } = {}) {
     }
     await db.put('pimples', p);
     closeSheet();
-    if (act === 'healed') toast('Abgeheilt – bleibt als Pickelmal markiert, bis „Mal ist verschwunden“ gewählt wird');
+    if (act === 'healed') toast('Abgeheilt – bleibt als Pickelmal, bis „Mal ist verschwunden“ gewählt wird');
+    if (act === 'healednomark') toast('Abgeheilt ohne Mal');
     done();
     render();
   });
@@ -1432,13 +1436,13 @@ async function influenceHtml(rep, photos, products) {
       h += `<details class="fold res-row"><summary><div class="res-main"><span>${esc(label)}</span>${badge}</div>${main}</summary>
         <div class="fold-body">${wins.map((w) => infLine(win[w], r[w])).join('')}<div class="reason">${notes.join(' · ')}</div></div></details>`;
     }
+    // 3.9.9: nicht auswertbare Produkte direkt sichtbar (vorher in einer eingeklappten Zeile)
     if (inf.skipped.length) {
-      h += `<details class="fold res-row"><summary><div class="res-main"><span>Noch nicht auswertbar</span><span class="muted small">${inf.skipped.length}</span></div></summary>
-        <div class="fold-body reason">${inf.skipped.map((x) => `${esc(x.kind === 'reinigung' ? `${x.label} statt nur Wasser` : x.label)}: ${esc(x.why)}`).join('<br>')}</div></details>`;
+      h += `<div class="sub-title">Noch nicht auswertbar</div>${inf.skipped.map((x) => `<div class="res-row"><div class="res-main"><span>${esc(x.label)}</span><span class="muted small" style="text-align:right">${esc(x.short || x.why)}</span></div></div>`).join('')}`;
     }
   }
   h += `<details class="fold"><summary class="small muted">So wird gerechnet</summary><div class="fold-body hint small">
-    Gezählt werden die neu markierten Pickel je Fotoserie, getrennt nach Tag (Morgen- bis Abendfoto) und Nacht. Morgenpflege, Rasur, Sport und Zucker zählen für den Tag, die Abendpflege für die Nacht. Alles wird gemeinsam betrachtet; ein allgemeiner Trend wird herausgerechnet. Serien mit offenen Vorschlägen zählen erst nach dem Prüfen, die erste geprüfte Serie ist der Ausgangsstand. Fehlende Einträge gelten als unbekannt, nicht als „nichts“.</div></details>`;
+    Gezählt werden die neu markierten Pickel je Fotoserie, getrennt nach Tag (Morgen- bis Abendfoto) und Nacht. Morgenpflege, Rasur, Sport und Zucker zählen für den Tag, die Abendpflege für die Nacht. Alles wird gemeinsam betrachtet; ein allgemeiner Trend wird herausgerechnet. Serien mit offenen Vorschlägen zählen erst nach dem Prüfen, die erste geprüfte Serie ist der Ausgangsstand. Fehlende Einträge gelten als unbekannt, nicht als „nichts“. Auswertbar ist ein Produkt, wenn es morgens oder abends mindestens 3 Zeiträume mit und 3 ohne gibt.</div></details>`;
   h += LEGEND + `</section>`;
   return h;
 }

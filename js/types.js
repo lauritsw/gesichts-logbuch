@@ -9,7 +9,7 @@ export const TYPE_SOURCES = [
 // Ältere Einträge mit Art (Papel, Pustel …) bleiben gespeichert und erscheinen als „Pickel“.
 export const MARK_ITEMS = [
   { key: 'pi', kind: 'pickel', type: null, title: 'Pickel', short: 'Pickel', group: 'pickel',
-    text: 'Jeder Pickel, egal welcher Art. Wenn er abgeheilt ist: Markierung antippen und „Abgeheilt“ wählen – die Stelle bleibt dann als Pickelmal markiert, bis „Mal ist verschwunden“ gewählt wird.' },
+    text: 'Jeder Pickel, egal welcher Art. Wenn er abgeheilt ist: Markierung antippen und „Abgeheilt“ wählen – mit bleibendem Pickelmal (bleibt markiert, bis „Mal ist verschwunden“ gewählt wird) oder ohne Mal.' },
   { key: 'mr', kind: 'mal', type: 'Pickelmal', markColor: 'rot', title: 'Pickelmal rot', short: 'Pickelmal rot', group: 'mal-rot',
     text: 'Flacher Fleck nach einem Pickel, rosa, rot oder lila. Keine Narbe – verblasst von selbst, das kann aber ein Jahr oder länger dauern.' },
   { key: 'mb', kind: 'mal', type: 'Pickelmal', markColor: 'braun', title: 'Pickelmal braun', short: 'Pickelmal braun', group: 'mal-braun',
