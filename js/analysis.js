@@ -856,7 +856,6 @@ export function flareFor(date, slot, ctx, pre = null) {
       others.push(isNew ? `${pr.name} (neu)` : pr.name);
     }
   }
-  const strongProducts = new Set(strong.flatMap((g) => g.products.map((x) => x.replace(/ \([^)]*\)$/, ''))));
 
   // Zeichen einer gereizten Haut bzw. geschwächten Hautbarriere: diese und die vorige Karte
   const signs = [];
@@ -877,12 +876,8 @@ export function flareFor(date, slot, ctx, pre = null) {
       signs.push(`an Stellen, wo du sonst selten Pickel hast (${[...new Set(rare.map((x) => ZONE_LABELS[x.zone]))].join(', ')})`);
     }
   }
-  // Reizquellen: starke Wirkstoffe, Rasur, Produkte mit eingetragenem Brennen o. Ä.
+  // Reizquellen: starke Wirkstoffe, Rasur, neue Produkte
   const irritants = strong.map((g) => g.label);
-  for (const f of felt) {
-    const p = f.productId && productsById.get(f.productId);
-    if (p && !strongProducts.has(p.name)) irritants.push(`${p.name} (${f.art} eingetragen)`);
-  }
   for (const nm of newOnes) irritants.push(`${nm} (neu)`);
   const strongUses = strong.filter((g) => g.group !== 'Rasur');
   const totalUses = strongUses.reduce((s, g) => s + g.nUses, 0);

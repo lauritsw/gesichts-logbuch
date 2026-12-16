@@ -1,9 +1,15 @@
 // Bei jedem Update zusammen mit VERSION in sw.js erhöhen.
-export const APP_VERSION = '3.9.10';
+export const APP_VERSION = '3.9.11';
 
 // Neuerungen je Version – nach einem Update einmal angezeigt (neueste zuerst eintragen).
 // Sachlich und knapp formulieren, ohne persönliche Anrede.
 export const CHANGES = [
+  {
+    v: '3.9.11',
+    items: [
+      'Fehler behoben: Die Auswertung ließ sich nicht öffnen, wenn eine Fotoserie deutlich mehr neue Pickel hatte.',
+    ],
+  },
   {
     v: '3.9.10',
     items: [
