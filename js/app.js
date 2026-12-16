@@ -1,8 +1,8 @@
 // Gesichts-Logbuch („Skincare“) – Version 2
-// Version 1: Logbuch (Fotos, Pflege, Hautgefühl, Zucker, Sport, Rasur), Produkte mit Barcode,
+// Version 1: Logbuch (Fotos, Pflege, Zucker, Sport, Rasur), Produkte mit Barcode,
 // Live-Text-Inhaltsstoffe, Favoriten, Schalter, App-Modus, Backup.
 // Version 2: Gesichtskarte, Rötung (Grundton, gereizte Haut, Flächen), Pickel antippen,
-// Pickelmale, Hautgefühl-Einordnung, Inhaltsstoff-Verdacht, Auswertung mit Tendenz/belastbar.
+// Pickelmale, Auswertung mit Tendenz/belastbar. 3.9.10: Hautgefühl entfernt (Einträge bleiben gespeichert).
 
 import * as db from './db.js';
 import {
@@ -17,7 +17,7 @@ import {
 } from './settings.js';
 import { buildBackup, shareOrDownload, restoreBackup } from './backup.js';
 import { APP_VERSION, CHANGES } from './version.js';
-import { classifyFeeling, firstUse } from './knowledge.js';
+import { firstUse } from './knowledge.js';
 import { MAP_VERSION, ZONE_LABELS, GRID } from './facemap.js';
 import { MARK_ITEMS, itemFor, itemIcon, markerClass } from './types.js';
 
@@ -49,9 +49,6 @@ const SLOT_HINT = {
   abend: 'Direkt nach dem Waschen – vor dem Eincremen, ohne Wartezeit.',
 };
 const PRODUCT_TYPES = ['Reinigung', 'Toner', 'Serum', 'Creme', 'Sonnenschutz', 'Sonstiges'];
-const FEEL_ART = ['Brennen', 'Stechen/Kribbeln', 'Jucken', 'Spannen', 'Trockenheit/Schuppen', 'Rötung nach dem Auftragen'];
-const FEEL_STAERKE = ['leicht', 'mittel', 'stark'];
-const FEEL_ZEIT = ['direkt nach dem Auftragen', 'einige Stunden später', 'den ganzen Tag'];
 const ZUCKER = ['wenig', 'mittel', 'viel'];
 
 const sid = (date, slot) => `${date}_${slot}`;
@@ -103,11 +100,6 @@ function sortProducts(list, counts) {
     (b.favorite ? 1 : 0) - (a.favorite ? 1 : 0) ||
     (counts.get(b.id) || 0) - (counts.get(a.id) || 0) ||
     (a.name || '').localeCompare(b.name || '', 'de'));
-}
-function lastAppliedProductId(sessions) {
-  let best = null;
-  for (const s of sessions) for (const e of s.products || []) if (!best || e.at > best.at) best = e;
-  return best?.id || null;
 }
 function previousSlotSession(sessions, date, slot) {
   return sessions
@@ -163,7 +155,7 @@ function restoreUi() {
   const u = lsGet(UI_KEY);
   if (!u || !(Date.now() - u.at < 30 * 60000)) return; // nur wenn die App gerade erst weg war
   if (VIEWS[u.tab]) state.tab = u.tab;
-  if (u.anTab) state.anTab = u.anTab;
+  if (u.anTab) state.anTab = AN_TABS_OLD[u.anTab] || u.anTab;
   if (u.autoDate === false && u.date) { state.date = u.date; state.autoDate = false; }
   if (u.autoSlot === false && u.slot) { state.slot = u.slot; state.autoSlot = false; }
 }
@@ -404,9 +396,9 @@ VIEWS.heute = async () => {
   const { date, slot, settings } = state;
   const today = todayStr();
   const angles = enabledAngles(settings);
-  const [session, day, photos, feelings, products, sessions] = await Promise.all([
+  const [session, day, photos, products, sessions] = await Promise.all([
     getSession(date, slot), getDay(date), db.getAllByIndex('photos', 'session', sid(date, slot)),
-    db.getAllByIndex('feelings', 'date', date), db.getAll('products'), db.getAll('sessions'),
+    db.getAll('products'), db.getAll('sessions'),
   ]);
   const counts = countUsage(sessions);
   const prodById = new Map(products.map((p) => [p.id, p]));
@@ -447,8 +439,8 @@ VIEWS.heute = async () => {
 
   // Gesichtskarte
   if (photos.length) {
-    const [days, feelings] = await Promise.all([db.getAll('days'), db.getAll('feelings')]);
-    h += await mapCardHtml(date, slot, photos, { days, sessions, feelings, productsById: prodById, firstUseMap: firstUse(sessions) });
+    const days = await db.getAll('days');
+    h += await mapCardHtml(date, slot, photos, { days, sessions, productsById: prodById, firstUseMap: firstUse(sessions) });
   }
 
   // Pflege
@@ -485,26 +477,6 @@ VIEWS.heute = async () => {
     h += `</section>`;
   }
 
-  // Hautgefühl
-  if (settings.inputs.gefuehl) {
-    const list = feelings.sort((a, b) => a.createdAt - b.createdAt);
-    h += `<section class="card"><div class="card-head"><div class="card-title">Hautgefühl</div>
-      <div class="card-sub">bei Bedarf</div></div>`;
-    if (list.length) {
-      const allFeelings = await db.getAll('feelings');
-      const ctx = { productsById: prodById, firstUseMap: firstUse(sessions), feelings: allFeelings };
-      h += `<ul class="list">${list.map((f) => {
-        const c = classifyFeeling(f, ctx);
-        return `<li><div class="main">
-          <div class="title">${esc(f.art)} · ${esc(f.staerke)} <span class="stage ${c.stage}">${c.stage}</span></div>
-          <div class="sub">${esc(f.zeitpunkt)}${f.productId ? ` · ${esc(prodById.get(f.productId)?.name || 'Produkt gelöscht')}` : ''} · ${fmtTime(f.createdAt)}</div>
-          <div class="reason">${esc(c.reason)}</div>
-        </div><button class="x" data-action="feel-del" data-id="${f.id}" aria-label="Löschen">✕</button></li>`;
-      }).join('')}</ul>`;
-    }
-    h += `<button class="btn block" data-action="feel-add" style="margin-top:${list.length ? 10 : 0}px">+ Hautgefühl eintragen</button></section>`;
-  }
-
   // Tag (einmal täglich)
   const dayFields = [];
   if (settings.inputs.zucker) dayFields.push(['zucker', 'Zucker', ZUCKER.map((v) => [v, v[0].toUpperCase() + v.slice(1)])]);
@@ -523,7 +495,7 @@ VIEWS.heute = async () => {
 
 // ---------- Wochenleiste ----------
 // Montag bis Sonntag, je Tag zwei Kacheln (Morgens/Abends): schwarz = alle Fotos,
-// grau = etwas eingetragen (einzelne Fotos, Pflege oder Hautgefühl), leer = nichts.
+// grau = etwas eingetragen (einzelne Fotos oder Pflege), leer = nichts.
 // Wischen oder Pfeile blättern wochenweise.
 const WEEK_LETTERS = ['M', 'D', 'M', 'D', 'F', 'S', 'S'];
 const TILE_LABEL = { full: 'alle Fotos', part: 'etwas eingetragen', empty: 'nichts eingetragen' };
@@ -534,14 +506,13 @@ const SLOT_ICON = {
 
 async function weekStripHtml(date, slot, sessions, settings) {
   const today = todayStr();
-  const [photoCounts, feelings] = await Promise.all([db.photoCountsBySession(), db.getAll('feelings')]);
+  const photoCounts = await db.photoCountsBySession();
   const nAngles = Math.max(1, enabledAngles(settings).length);
   const status = new Map();
   let first = today;
   const note = (k, d, st) => { if (status.get(k) !== 'full') status.set(k, st); if (d < first) first = d; };
   for (const [k, n] of photoCounts) note(k, k.slice(0, 10), n >= nAngles ? 'full' : 'part');
   for (const s of sessions) if (s.products?.length) note(s.id, s.date, 'part');
-  for (const f of feelings) if (f.date && f.slot) note(sid(f.date, f.slot), f.date, 'part');
 
   // Wochen: ab der ersten Eintragung (mindestens 3 Wochen zurück) bis zur aktuellen, höchstens 2 Jahre
   const lastWeek = mondayOf(today), curWeek = mondayOf(date);
@@ -795,58 +766,6 @@ actions['photo-view'] = async (el) => {
   });
 };
 
-// ---------- Hautgefühl ----------
-actions['feel-add'] = async () => {
-  const [products, sessions] = await Promise.all([db.getAll('products'), db.getAll('sessions')]);
-  const counts = countUsage(sessions);
-  const list = sortProducts(products.filter((p) => !p.archived), counts);
-  const f = { art: null, staerke: null, zeitpunkt: null, productId: lastAppliedProductId(sessions) };
-  if (f.productId && !list.some((p) => p.id === f.productId)) f.productId = null;
-  const group = (field, values) => `<div class="chips" data-f="${field}">${values.map((v) =>
-    `<button class="chip" data-fv="${esc(v)}">${esc(v)}</button>`).join('')}</div>`;
-  const el = openSheet(`
-    <div class="sheet-head"><h2>Hautgefühl</h2><button class="linkbtn" data-action="sheet-close">Abbrechen</button></div>
-    <h3>Art</h3>${group('art', FEEL_ART)}
-    <h3>Stärke</h3>${group('staerke', FEEL_STAERKE)}
-    <h3>Zeitpunkt</h3>${group('zeitpunkt', FEEL_ZEIT)}
-    <h3>Produkt</h3>
-    <select class="input" data-f-product>
-      <option value="">kein bestimmtes Produkt</option>
-      ${list.map((p) => `<option value="${p.id}" ${p.id === f.productId ? 'selected' : ''}>${esc(p.name)}${p.brand ? ` (${esc(p.brand)})` : ''}</option>`).join('')}
-    </select>
-    <p class="small muted" style="margin:6px 0 16px">Vorausgewählt ist das zuletzt aufgetragene Produkt.</p>
-    <button class="btn primary block" data-f-save disabled>Eintragen</button>`);
-  const saveBtn = el.querySelector('[data-f-save]');
-  const refresh = () => {
-    el.querySelectorAll('[data-f]').forEach((g) => g.querySelectorAll('.chip').forEach((c) =>
-      c.classList.toggle('on', f[g.dataset.f] === c.dataset.fv)));
-    saveBtn.disabled = !(f.art && f.staerke && f.zeitpunkt);
-  };
-  el.addEventListener('click', async (e) => {
-    const chip = e.target.closest('[data-fv]');
-    if (chip) {
-      const field = chip.parentElement.dataset.f;
-      f[field] = f[field] === chip.dataset.fv ? null : chip.dataset.fv;
-      refresh();
-      return;
-    }
-    if (e.target.closest('[data-f-save]')) {
-      f.productId = el.querySelector('[data-f-product]').value || null;
-      await db.put('feelings', {
-        id: uid(), date: state.date, slot: state.slot, createdAt: Date.now(),
-        art: f.art, staerke: f.staerke, zeitpunkt: f.zeitpunkt, productId: f.productId,
-      });
-      closeSheet();
-      toast('Eingetragen');
-      render();
-    }
-  });
-};
-actions['feel-del'] = async (el) => {
-  if (!(await confirmDialog('Diesen Eintrag löschen?', { ok: 'Löschen', danger: true }))) return;
-  await db.del('feelings', el.dataset.id);
-  render();
-};
 
 
 // ---------------------------------------------------------------------------
@@ -1094,7 +1013,7 @@ async function mapCardHtml(date, slot, photos, ctx) {
   }
   if (areas.length) status += `<p class="hint">${areas.length === 1 ? 'Eine größere gerötete Fläche' : `${areas.length} größere gerötete Flächen`}: ${[...new Set(areas.map((a) => ZONE_LABELS[a.zone] || 'Gesicht'))].join(', ')}.</p>`;
   if (ir.ready && ir.shift >= 2.5) status += `<p class="hint small">${shiftText(ir.shift).trim()}</p>`;
-  const flare = an.flareFor(date, slot, { ...ctx, maps, pimples, suggestions: await db.getAll('suggestions') });
+  const flare = an.flareFor(date, slot, { ...ctx, maps, pimples, suggestions: an.suggestionsForAnalysis(await db.getAll('suggestions'), state.settings) });
   if (flare?.ready) status += `<div class="alert">${flareHtml(flare)}</div>`;
   const miss = map.missing
     ? `<div class="alert">Auf ${map.lostAngles?.length ? map.lostAngles.map((a) => `„${esc(ANGLE_LABELS[a] || a)}“`).join(' und ') : `${map.missing} Foto${map.missing > 1 ? 's' : ''}`} wurde beim Berechnen kein Gesicht erkannt – dort fehlen Teile der Karte. <button class="linkbtn" data-action="map-retry" data-sid="${s}">Noch einmal suchen</button></div>`
@@ -1373,7 +1292,9 @@ async function openMapViewer(startSid) {
 // AUSWERTUNG – 3.9.2: in vier Bereiche gegliedert (Pickel, Einflüsse, Rötung, Reizung), weniger Text,
 // Einzelheiten zum Aufklappen, keine Quellenangaben
 // ---------------------------------------------------------------------------
-const AN_TABS = { pickel: 'Pickel', einfluss: 'Einflüsse', roetung: 'Rötung', reizung: 'Reizung' };
+// 3.9.10: je Bereich eine Grundlage – Pickel (Markierungen), Rötung (Farbe der Karten)
+const AN_TABS = { pickel: 'Pickel', roetung: 'Rötung' };
+const AN_TABS_OLD = { einfluss: 'pickel', reizung: 'roetung' };
 actions['an-tab'] = (el) => { state.anTab = el.dataset.v; render({ keepScroll: false }); };
 const STRONG_TAG = { 'Retinoid': 'Retinoid', 'Säure (BHA)': 'Salicylsäure', 'Fruchtsäure (AHA)': 'Fruchtsäure', 'Benzoylperoxid': 'Benzoylperoxid', Rasur: 'Rasur' };
 const LEGEND = '<p class="legend"><b>Tendenz</b> = erster Hinweis · <b>belastbar</b> = ab 4 Wochen Daten · Zusammenhänge, keine Beweise</p>';
@@ -1405,7 +1326,7 @@ async function influenceHtml(rep, photos, products) {
   const { influenceReport, MIN_INTERVALS } = await import('./influence.js');
   const kn = await import('./knowledge.js');
   const L = rep.lists;
-  const suggestions = await db.getAll('suggestions');
+  const suggestions = (await import('./analysis.js')).suggestionsForAnalysis(await db.getAll('suggestions'), state.settings);
   const inf = influenceReport({ sessions: L.sessions, days: L.days, photos, pimples: L.pimples, suggestions, products, maps: L.maps, settings: state.settings });
   let h = `<section class="card"><div class="card-head"><div class="card-title">Was mit neuen Pickeln zusammenhängt</div>
     <div class="card-sub">${inf.span ? `${inf.span} Tage` : ''}</div></div>`;
@@ -1416,6 +1337,9 @@ async function influenceHtml(rep, photos, products) {
   if (inf.status !== 'wenig') {
     const firstUseMap = kn.firstUse(L.sessions);
     const lastDate = L.maps.map((m) => m.date).sort().at(-1);
+    // 3.9.10: oben nur Ergebnisse (Tendenz, belastbar, kein Einfluss), darunter alles noch Offene in einer Liste
+    const done = [], open = [];
+    const openKey = (kind, label) => `${kind === 'tag' ? 1 : 0}${label}`;
     for (const r of inf.rows) {
       const kind = r.kind === 'tag' ? 'tag' : 'pflege';
       const win = kind === 'tag' ? INF_WIN.tag[r.id] : INF_WIN.pflege;
@@ -1433,13 +1357,18 @@ async function influenceHtml(rep, photos, products) {
         notes.push(`Retinoid erst seit ${dayDiff(first, lastDate)} Tagen – in den ersten Wochen kann es erst schlechter werden`);
       }
       notes.push(`${r.kind === 'tag' ? 'an' : 'benutzt in'} ${r.nExp} Zeiträumen, ohne in ${r.nNot}`);
-      h += `<details class="fold res-row"><summary><div class="res-main"><span>${esc(label)}</span>${badge}</div>${main}</summary>
+      const row = `<details class="fold res-row"><summary><div class="res-main one"><span>${esc(label)}</span>${badge}</div>${main}</summary>
         <div class="fold-body">${wins.map((w) => infLine(win[w], r[w])).join('')}<div class="reason">${notes.join(' · ')}</div></div></details>`;
+      if (r.status || allKaum) done.push(row);
+      else open.push({ key: openKey(r.kind, label), html: row });
     }
-    // 3.9.9: nicht auswertbare Produkte direkt sichtbar (vorher in einer eingeklappten Zeile)
-    if (inf.skipped.length) {
-      h += `<div class="sub-title">Noch nicht auswertbar</div>${inf.skipped.map((x) => `<div class="res-row"><div class="res-main"><span>${esc(x.label)}</span><span class="muted small" style="text-align:right">${esc(x.short || x.why)}</span></div></div>`).join('')}`;
+    // nicht auswertbare: ebenfalls „noch offen“, Grund beim Antippen
+    for (const x of inf.skipped) {
+      open.push({ key: openKey(x.kind, x.label), html: `<details class="fold res-row"><summary><div class="res-main one"><span>${esc(x.label)}</span><span class="muted small">noch offen</span></div></summary>
+        <div class="fold-body"><div class="reason">${esc(x.why)}</div></div></details>` });
     }
+    open.sort((a, b) => a.key.localeCompare(b.key, 'de'));
+    h += done.join('') + open.map((o) => o.html).join('');
   }
   h += `<details class="fold"><summary class="small muted">So wird gerechnet</summary><div class="fold-body hint small">
     Gezählt werden die neu markierten Pickel je Fotoserie, getrennt nach Tag (Morgen- bis Abendfoto) und Nacht. Morgenpflege, Rasur, Sport und Zucker zählen für den Tag, die Abendpflege für die Nacht. Alles wird gemeinsam betrachtet; ein allgemeiner Trend wird herausgerechnet. Serien mit offenen Vorschlägen zählen erst nach dem Prüfen, die erste geprüfte Serie ist der Ausgangsstand. Fehlende Einträge gelten als unbekannt, nicht als „nichts“. Auswertbar ist ein Produkt, wenn es morgens oder abends mindestens 3 Zeiträume mit und 3 ohne gibt.</div></details>`;
@@ -1484,13 +1413,18 @@ VIEWS.auswertung = async () => {
 
   const tab = AN_TABS[state.anTab] ? state.anTab : 'pickel';
   const rep = await an.computeReport();
-  const [products, sessions, feelings] = await Promise.all([db.getAll('products'), db.getAll('sessions'), db.getAll('feelings')]);
+  const [products, sessions] = await Promise.all([db.getAll('products'), db.getAll('sessions')]);
 
   let h = `<h1 class="page-title">Auswertung</h1>
     <div class="seg big an-tabs">${Object.entries(AN_TABS).map(([k, l]) => `<button data-action="an-tab" data-v="${k}" class="${k === tab ? 'on' : ''}">${l}</button>`).join('')}</div>`;
   if (todo.length) h += `<div class="banner">Noch ${todo.length} Gesichtskarte${todo.length > 1 ? 'n' : ''} in Arbeit – die Zahlen ergänzen sich gleich.</div>`;
   const P = rep.pimples;
 
+  const productsById = new Map(products.map((p) => [p.id, p]));
+  const firstUseMap = kn.firstUse(sessions);
+  const when = (date, slot) => `${fmtDayShort(date)} ${SLOT_LABEL[slot] || ''}`;
+
+  // ---- Pickel: Stand, was mit neuen Pickeln zusammenhängt, auffällige Fotoserien ----
   if (tab === 'pickel') {
     h += `<section class="card"><div class="card-head"><div class="card-title">Pickel</div><div class="card-sub">${P.total} markiert</div></div>`;
     if (!P.total) h += `<p class="hint">Noch keine Pickel markiert. Unter „Heute“ die Gesichtskarte antippen und ein Symbol auf die Stelle ziehen.</p>`;
@@ -1510,55 +1444,8 @@ VIEWS.auswertung = async () => {
       h += `<div class="sub-title">Pickelmale sichtbar</div><p class="hint" style="margin:0">${mk.length ? mk.map(([t, n]) => `${n} ${esc(t)}`).join(' · ') : 'keine'}</p>`;
     }
     h += `</section>`;
-    if (state.settings.detect !== false) {
-      const st = await (await import('./suggest.js')).suggestionStats();
-      const row = (label, o) => {
-        const n = o.ja + o.anders + o.nein;
-        return `<div class="res-row"><div class="res-main"><span>${label}</span><span>${n ? `${fmtNum(o.ja / n * 100, 0)} % richtig` : '<span class="muted">noch keine geprüft</span>'}</span></div>
-          ${n ? `<div class="reason">${n} geprüft · ${o.anders} war etwas anderes · ${o.nein} war nichts</div>` : ''}</div>`;
-      };
-      h += `<section class="card"><div class="card-head"><div class="card-title">Automatische Erkennung</div>${st.offen ? `<div class="card-sub">${st.offen} offen</div>` : ''}</div>
-        ${row('Pickel-Vorschläge', st.pickel)}${row('Pickelmal-Vorschläge', st.pickelmal)}</section>`;
-    }
-  }
 
-  if (tab === 'einfluss') h += await influenceHtml(rep, photos, products);
-
-  if (tab === 'roetung') {
-    h += `<section class="card"><div class="card-head"><div class="card-title">Rötung</div><div class="card-sub">Morgenfotos</div></div>`;
-    if (!rep.nMornings) h += `<p class="hint">Noch keine Morgenkarte – gemessen wird morgens, weil die Haut dann am ruhigsten ist.</p>`;
-    else {
-      h += Object.entries(rep.redness).map(([z, r]) => {
-        if (r.status === 'wenig') return `<div class="res-row"><div class="res-main"><span>${esc(ZONE_LABELS[z])}</span><span class="muted small">noch ${r.have} von ${r.need} Karten</span></div></div>`;
-        const clear = Math.abs(r.pct) >= 0.5 && !(r.lo <= 0 && r.hi >= 0);
-        const weeks = r.refKind === 'weeks';
-        if (!clear) return `<div class="res-row"><div class="res-main"><span>${esc(ZONE_LABELS[z])}</span><span class="muted">–</span></div><div class="reason">kein deutlicher Unterschied ${weeks ? 'zu vor 4 Wochen' : `zum Anfang (${r.refRange})`}</div></div>`;
-        const ref = weeks ? 'vor 4 Wochen' : `am Anfang (${r.refRange})`;
-        return `<div class="res-row"><div class="res-main"><span>${esc(ZONE_LABELS[z])}</span><span class="val">${statusBadge(r.status)} <b>${r.pct > 0 ? '+' : '−'}${fmtNum(Math.abs(r.pct), 0)} %</b></span></div>
-          <div class="reason">${r.pct > 0 ? 'röter' : 'weniger rot'} als ${ref} · ${rangeText(r)}</div></div>`;
-      }).join('');
-      h += LEGEND;
-    }
-    h += `</section>`;
-    if (rep.rosacea) {
-      h += `<div class="banner warm"><strong>Nase und Wangen seit Wochen röter</strong>Dauerhafte Rötung dort und sichtbare Äderchen können auf Rosazea hindeuten – lass das hautärztlich anschauen.</div>`;
-    }
-  }
-
-  if (tab === 'reizung') {
-    // 3.9.6: kurz – je Ereignis eine Zeile, keine Produktlisten
-    const productsById = new Map(products.map((p) => [p.id, p]));
-    const firstUseMap = kn.firstUse(sessions);
-    const when = (date, slot) => `${fmtDayShort(date)} ${SLOT_LABEL[slot] || ''}`;
-    h += `<section class="card"><div class="card-head"><div class="card-title">Röter als üblich</div><div class="card-sub">letzte 14 Tage</div></div>`;
-    if (!rep.events.length) h += `<p class="hint">Keine Rötung deutlich über dem Grundton${rep.nMaps < 5 ? ' – der Grundton braucht noch ein paar Karten' : ''}.</p>`;
-    else h += rep.events.map((ev) => {
-      const zs = [...ev.zones].sort((a, b) => b.pct - a.pct);
-      const irr = an.irritantsBefore(ev.map, { days: rep.lists.days, sessions, productsById, firstUseMap });
-      return `<div class="res-row"><div class="res-main"><span>${esc(when(ev.map.date, ev.map.slot))}</span><b>${zs.map((z) => `${esc(ZONE_LABELS[z.zone])} +${fmtNum(z.pct, 0)} %`).join(', ')}</b></div>
-        ${irr.length ? `<div class="reason">davor: ${esc(irr.join(', '))}</div>` : ''}</div>`;
-    }).join('');
-    h += `</section>`;
+    h += await influenceHtml(rep, photos, products);
 
     const S = rep.strong;
     h += `<section class="card"><div class="card-head"><div class="card-title">Mehr neue Pickel als üblich</div><div class="card-sub">letzte 4 Wochen</div></div>`;
@@ -1570,22 +1457,44 @@ VIEWS.auswertung = async () => {
       if (a?.kind === 'reizung') note = `Haut gereizt${labels.length ? ` · davor: ${labels.join(', ')}` : ''}`;
       else if (a?.kind === 'anfang') note = `${a.group} erst seit ${a.days} Tag${a.days === 1 ? '' : 'en'} – Anfangsverschlechterung möglich`;
       else if (labels.length) note = `davor: ${labels.join(', ')}`;
-      return `<div class="res-row"><div class="res-main"><span>${esc(when(ev.date, ev.slot))}</span><b>${ev.n} neu · üblich ~${fmtNum(ev.expected)}</b></div>
+      return `<div class="res-row"><div class="res-main one"><span>${esc(when(ev.date, ev.slot))}</span><b>${ev.n} neu · üblich ~${fmtNum(ev.expected)}</b></div>
         ${note ? `<div class="reason">${esc(note)}</div>` : ''}</div>`;
     }).join('');
     h += `</section>`;
+  }
 
-    const ctx = { productsById, firstUseMap, feelings };
-    const classified = new Map(feelings.map((f) => [f.id, kn.classifyFeeling(f, ctx)]));
-    const sus = kn.ingredientSuspicion({ products, sessions, feelings, classified });
-    h += `<section class="card"><div class="card-head"><div class="card-title">Inhaltsstoff-Verdacht</div></div>`;
-    if (sus.status === 'none') h += `<p class="hint">Noch kein Verdacht.</p>`;
-    else if (sus.status === 'suspects') {
-      h += `<div class="res-row"><div class="res-main"><span>Verdacht</span><b>${esc(sus.suspects.map((x) => x.ing.name).join(', '))}</b></div>
-        <div class="reason">${sus.weak ? 'noch schwach · ' : ''}Zum Prüfen ein Produkt ohne ${esc(sus.suspects[0].ing.name)} ausprobieren.</div></div>`;
-    } else h += `<p class="hint">Kein Inhaltsstoff, der in allen Produkten mit Reizung steckt.</p>`;
+  // ---- Rötung: Verlauf je Bereich, Fotoserien röter als üblich ----
+  if (tab === 'roetung') {
+    h += `<section class="card"><div class="card-head"><div class="card-title">Rötung im Verlauf</div><div class="card-sub">Morgenfotos</div></div>`;
+    if (!rep.nMornings) h += `<p class="hint">Noch keine Morgenkarte – gemessen wird morgens, weil die Haut dann am ruhigsten ist.</p>`;
+    else {
+      h += Object.entries(rep.redness).map(([z, r]) => {
+        if (r.status === 'wenig') return `<div class="res-row"><div class="res-main one"><span>${esc(ZONE_LABELS[z])}</span><span class="muted small">noch ${r.have} von ${r.need} Karten</span></div></div>`;
+        const clear = Math.abs(r.pct) >= 0.5 && !(r.lo <= 0 && r.hi >= 0);
+        const weeks = r.refKind === 'weeks';
+        if (!clear) return `<div class="res-row"><div class="res-main one"><span>${esc(ZONE_LABELS[z])}</span><span class="muted">–</span></div><div class="reason">kein deutlicher Unterschied ${weeks ? 'zu vor 4 Wochen' : `zum Anfang (${r.refRange})`}</div></div>`;
+        const ref = weeks ? 'vor 4 Wochen' : `am Anfang (${r.refRange})`;
+        return `<div class="res-row"><div class="res-main one"><span>${esc(ZONE_LABELS[z])}</span><span class="val">${statusBadge(r.status)} <b>${r.pct > 0 ? '+' : '−'}${fmtNum(Math.abs(r.pct), 0)} %</b></span></div>
+          <div class="reason">${r.pct > 0 ? 'röter' : 'weniger rot'} als ${ref} · ${rangeText(r)}</div></div>`;
+      }).join('');
+      h += LEGEND;
+    }
+    h += `</section>`;
+    if (rep.rosacea) {
+      h += `<div class="banner warm"><strong>Nase und Wangen seit Wochen röter</strong>Dauerhafte Rötung dort und sichtbare Äderchen können auf Rosazea hindeuten – lass das hautärztlich anschauen.</div>`;
+    }
+
+    h += `<section class="card"><div class="card-head"><div class="card-title">Röter als üblich</div><div class="card-sub">letzte 14 Tage</div></div>`;
+    if (!rep.events.length) h += `<p class="hint">Keine Rötung deutlich über dem Grundton${rep.nMaps < 5 ? ' – der Grundton braucht noch ein paar Karten' : ''}.</p>`;
+    else h += rep.events.map((ev) => {
+      const zs = [...ev.zones].sort((a, b) => b.pct - a.pct);
+      const irr = an.irritantsBefore(ev.map, { days: rep.lists.days, sessions, productsById, firstUseMap });
+      return `<div class="res-row"><div class="res-main"><span>${esc(when(ev.map.date, ev.map.slot))}</span><b>${zs.map((z) => `${esc(ZONE_LABELS[z.zone])} +${fmtNum(z.pct, 0)} %`).join(', ')}</b></div>
+        ${irr.length ? `<div class="reason">davor: ${esc(irr.join(', '))}</div>` : ''}</div>`;
+    }).join('');
     h += `</section>`;
   }
+
   return h;
 };
 
@@ -1594,10 +1503,10 @@ VIEWS.auswertung = async () => {
 // VERLAUF
 // ---------------------------------------------------------------------------
 VIEWS.verlauf = async () => {
-  const [sessions, days, feelings, photos] = await Promise.all(
-    ['sessions', 'days', 'feelings', 'photos'].map((s) => db.getAll(s)));
+  const [sessions, days, photos] = await Promise.all(
+    ['sessions', 'days', 'photos'].map((s) => db.getAll(s)));
   const dates = [...new Set([...sessions.map((s) => s.date), ...days.map((d) => d.date),
-    ...feelings.map((f) => f.date), ...photos.map((p) => p.date)])].sort().reverse();
+    ...photos.map((p) => p.date)])].sort().reverse();
   let h = `<h1 class="page-title">Verlauf</h1>`;
   if (!dates.length) {
     return h + `<div class="card empty-state"><div class="big">Noch keine Einträge</div>Unter „Heute“ geht's los.</div>`;
@@ -1611,14 +1520,12 @@ VIEWS.verlauf = async () => {
     const d = dayBy.get(date) || {};
     const ses = sessions.filter((s) => s.date === date);
     const nProd = ses.reduce((n, s) => n + (s.products?.length || 0), 0);
-    const nFeel = feelings.filter((f) => f.date === date).length;
     const nPhotos = photos.filter((p) => p.date === date).length;
     const facts = [
       d.zucker ? `Zucker ${d.zucker}` : null,
       d.sport === true ? 'Sport' : d.sport === false ? 'kein Sport' : null,
       d.rasur === true ? 'Rasur' : d.rasur === false ? 'keine Rasur' : null,
       nProd ? `${nProd}× Pflege` : null,
-      nFeel ? `${nFeel}× Hautgefühl` : null,
       nPhotos ? `${nPhotos} Fotos` : null,
     ].filter(Boolean).join(' · ');
     const pic = (slot) => {
@@ -2039,11 +1946,19 @@ VIEWS.einstellungen = async () => {
 
   const detMod = await import('./detect.js');
   const cached = await detMod.modelCached();
+  const st = await (await import('./suggest.js')).suggestionStats();
+  const stRow = (label, o) => {
+    const n = o.ja + o.anders + o.nein;
+    return n ? `<div class="res-row"><div class="res-main one"><span>${label}</span><span>${fmtNum(o.ja / n * 100, 0)} % richtig</span></div>
+      <div class="reason">${n} geprüft · ${o.anders} war etwas anderes · ${o.nein} war nichts</div></div>` : '';
+  };
+  const stHtml = stRow('Pickel-Vorschläge', st.pickel) + stRow('Pickelmal-Vorschläge', st.pickelmal);
   h += `<section class="card"><div class="card-head"><div class="card-title">Automatische Erkennung</div></div>
     ${sw('opt', 'detect', s.detect !== false, 'Pickel vorschlagen', 'nach jeder Fotoserie – du bestätigst oder korrigierst')}
     ${sw('opt', 'detectMarks', s.detectMarks !== false, 'Auch Pickelmale vorschlagen', 'nur wenn die App ziemlich sicher ist')}
     ${sw('opt', 'detectTiles', s.detectTiles !== false, 'Feinsuche in Ausschnitten', 'findet kleinere Pickel, dauert etwa 5-mal so lange')}
-    <p class="small muted" style="margin:6px 0 0">Eigenes Startmodell „${detMod.DETECT_MODEL.name}“ (öffentliche Bilddaten, Pickel und Pickelmale). Es rechnet nur auf dem iPhone, die Fotos verlassen das Gerät nicht. ${cached ? 'Modell ist gespeichert.' : `Wird beim ersten Mal geladen (ca. ${detMod.DETECT_MODEL.mb} MB, besser im WLAN).`} Pickelmale erkennt es noch schlecht – deine Antworten zeigen in der Auswertung, wie oft es richtig liegt.</p>
+    <p class="small muted" style="margin:6px 0 0">Eigenes Startmodell „${detMod.DETECT_MODEL.name}“ (öffentliche Bilddaten, Pickel und Pickelmale). Es rechnet nur auf dem iPhone, die Fotos verlassen das Gerät nicht. ${cached ? 'Modell ist gespeichert.' : `Wird beim ersten Mal geladen (ca. ${detMod.DETECT_MODEL.mb} MB, besser im WLAN).`} Standardmäßig aus, bis das Modell genauer ist.</p>
+    ${stHtml ? `<div class="sub-title">Bisher geprüft</div>${stHtml}` : ''}
   </section>`;
 
   h += `<section class="card"><div class="card-head"><div class="card-title">Eingaben</div></div>

@@ -16,6 +16,13 @@ import { firstUse } from './knowledge.js';
 import { alignToRef, warpMap, toRefFrame } from './align.js';
 import { activeGroup } from './inci.js';
 import { reviewStart } from './influence.js';
+import { loadSettings } from './settings.js';
+
+// 3.9.10: Ist die Erkennung aus, werden offene Vorschläge nicht angezeigt – dann dürfen sie auch keine
+// Fotoserie als „noch nicht geprüft“ zurückhalten. Geprüfte Vorschläge bleiben (Ausgangsstand).
+export function suggestionsForAnalysis(sugs, settings) {
+  return settings?.detect === false ? sugs.filter((s) => s.status !== 'offen' && s.status !== 'ueberholt') : sugs;
+}
 
 
 const dayNumOfDate = (date) => Math.round(Date.parse(`${date}T00:00:00Z`) / 86400000);
@@ -721,7 +728,6 @@ const STRONG_SHORT = { 'Retinoid': 'Retinoid', 'Säure (BHA)': 'Salicylsäure', 
 export const IRRITANT_LABEL = { ...STRONG_LABEL, Rasur: 'Rasur' };
 const PURGE_GROUPS = new Set(['Retinoid', 'Säure (BHA)', 'Fruchtsäure (AHA)']);
 const PURGE_DAYS = 42; // 4–6 Wochen
-const IRRITATION_ARTS = new Set(['Brennen', 'Stechen/Kribbeln', 'Spannen', 'Trockenheit/Schuppen', 'Rötung nach dem Auftragen']);
 const WIN_BLOCKS = 4;   // 48 Stunden = 4 Blöcke (Tag/Nacht)
 const MAX_GAP = 4;      // länger ohne geprüfte Serie → nicht auswertbar
 
@@ -818,9 +824,9 @@ function summarizeWindow(win, date, firstUseMap) {
 // Neue Pickel bei einer Fotoserie deutlich über dem Üblichen? Mit möglichen Auslösern und Einordnung.
 // Zeigt die Haut Zeichen einer Reizung, wird der Schub der Reizung zugeordnet – nicht der
 // übrigen Pflege (z. B. reichhaltigen Cremes). Solche Serien tragen ev.irritation = true.
-// ctx: { maps, pimples, sessions, productsById, firstUseMap, feelings, days, suggestions }
+// ctx: { maps, pimples, sessions, productsById, firstUseMap, days, suggestions }
 export function flareFor(date, slot, ctx, pre = null) {
-  const { maps, pimples, sessions, productsById, firstUseMap, feelings = [], days = [], suggestions = [] } = ctx;
+  const { maps, pimples, sessions, productsById, firstUseMap, days = [], suggestions = [] } = ctx;
   const O = pre?.O || observedSessions(maps, pimples, suggestions);
   const b = blockOfS(date, slot);
   const me = O.evals.find((e) => e.b === b);
@@ -861,8 +867,6 @@ export function flareFor(date, slot, ctx, pre = null) {
       break;
     }
   }
-  const felt = feelings.filter((f) => IRRITATION_ARTS.has(f.art) && dayDiff(f.date, date) >= 0 && dayDiff(f.date, date) <= 2);
-  if (felt.length) signs.push(`Hautgefühl: ${[...new Set(felt.map((f) => f.art))].join(', ')}`);
   const todays = (O.idsAt.get(b) || []).filter((x) => x.zone);
   const earlier = pimples.filter((x) => isPimple(x) && x.zone && x.firstDate && blockOfS(x.firstDate, x.firstSlot || 'morgen') < b - me.gap + 1 && !todays.includes(x));
   if (earlier.length >= 8 && todays.length >= 2) {
@@ -957,9 +961,10 @@ export function compareSeries(series) {
 function fmtShort(s) { const [, m, d] = s.split('-').map(Number); return `${d}.${m}.`; }
 
 export async function computeReport() {
-  const [maps, pimples, sessions, products, days, feelings, suggestions] = await Promise.all([
-    allMaps(), loadPimples(), db.getAll('sessions'), db.getAll('products'), db.getAll('days'), db.getAll('feelings'), db.getAll('suggestions'),
+  const [maps, pimples, sessions, products, days, sugsAll, settings] = await Promise.all([
+    allMaps(), loadPimples(), db.getAll('sessions'), db.getAll('products'), db.getAll('days'), db.getAll('suggestions'), loadSettings(),
   ]);
+  const suggestions = suggestionsForAnalysis(sugsAll, settings);
   const vec = await chromoVectors(maps);
   const mornings = maps.filter((m) => m.slot === 'morgen');
   const metric = chooseMetric(mornings, vec);
@@ -1009,7 +1014,7 @@ export async function computeReport() {
     if (rec.length >= 5 && old.length >= 5 && median(rec) - median(old) > 1.5) rosacea = { delta: Math.round((median(rec) - median(old)) * 10) / 10 };
   }
 
-  const strong = flareReport({ maps, pimples, sessions, productsById, firstUseMap, feelings, days, suggestions });
+  const strong = flareReport({ maps, pimples, sessions, productsById, firstUseMap, days, suggestions });
 
   return {
     nMaps: maps.length, nMornings: mornings.length, metric, vec, redness, strong,

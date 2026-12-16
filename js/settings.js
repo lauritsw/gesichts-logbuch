@@ -13,7 +13,6 @@ export const ANGLE_LABELS = {
 export const INPUT_LABELS = {
   pflege: 'Pflege',
   wasser: 'Option „Nur mit Wasser gewaschen“',
-  gefuehl: 'Hautgefühl',
   zucker: 'Zucker',
   sport: 'Sport',
   rasur: 'Rasur',
@@ -32,12 +31,12 @@ export const CAMERA_OPTIONS = {
 
 export const DEFAULT_SETTINGS = {
   angles: { vorne: true, links: true, rechts: true, unten: false, oben: false },
-  inputs: { pflege: true, wasser: true, gefuehl: true, zucker: true, sport: true, rasur: true },
+  inputs: { pflege: true, wasser: true, zucker: true, sport: true, rasur: true },
   autoShutter: true,
   showMetrics: false, // 3.9.4: standardmäßig aus (Entwicklermenü)
   distance: 'mittel',
   camera: 'vorne',
-  detect: true,        // Version 3: Pickel nach jeder Fotoserie vorschlagen
+  detect: false,       // Version 3: Pickel nach jeder Fotoserie vorschlagen; 3.9.10: aus, bis das Modell besser ist
   detectMarks: true,   // auch Pickelmale vorschlagen (strengere Schwelle)
   detectTiles: true,   // 3.9.1: zusätzlich in 4 Ausschnitten suchen (kleine Pickel)
   backupReminderDays: 7,
@@ -58,6 +57,12 @@ export async function loadSettings() {
   if (!stored.metricsOff394) {
     stored.showMetrics = false;
     stored.metricsOff394 = true;
+    await kvSet('settings', stored);
+  }
+  // 3.9.10: automatische Erkennung einmalig für alle ausschalten (Modell noch zu ungenau; wieder einschaltbar)
+  if (!stored.detectOff3910) {
+    stored.detect = false;
+    stored.detectOff3910 = true;
     await kvSet('settings', stored);
   }
   return merge(DEFAULT_SETTINGS, stored);

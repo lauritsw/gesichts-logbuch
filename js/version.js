@@ -1,9 +1,18 @@
 // Bei jedem Update zusammen mit VERSION in sw.js erhöhen.
-export const APP_VERSION = '3.9.9';
+export const APP_VERSION = '3.9.10';
 
 // Neuerungen je Version – nach einem Update einmal angezeigt (neueste zuerst eintragen).
 // Sachlich und knapp formulieren, ohne persönliche Anrede.
 export const CHANGES = [
+  {
+    v: '3.9.10',
+    items: [
+      'Auswertung neu gegliedert: Pickel (Stand, Zusammenhänge, auffällige Fotoserien) und Rötung (Verlauf, röter als üblich).',
+      'Hautgefühl entfernt: keine Eingabe mehr, nicht mehr in der Auswertung. Bisherige Einträge bleiben im Backup gespeichert.',
+      'Zusammenhänge mit neuen Pickeln: oben die Ergebnisse, darunter alles noch Offene in einer Liste; der Grund erscheint beim Antippen.',
+      'Automatische Pickel-Erkennung vorerst ausgeschaltet, bis das Modell genauer ist (in den Einstellungen wieder einschaltbar). Die Trefferquote steht jetzt dort.',
+    ],
+  },
   {
     v: '3.9.9',
     items: [

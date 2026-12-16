@@ -296,10 +296,9 @@ export function influenceReport(input) {
     const info = used.get(f);
     if (!ok) {
       const rare = nExp < MIN_EXP;
-      const why = rare ? `erst ${nExp}× in den ausgewerteten Zeiträumen`
-        : `fast immer benutzt – zum Vergleich fehlen ${cnt.abend[0] >= cnt.morgen[0] ? 'Abende' : 'Morgen'} ohne`;
-      const short = rare ? `erst ${nExp}× – zu selten` : info.kind === 'tag' ? 'fast jeden Tag' : 'fast immer benutzt';
-      out.skipped.push({ id: f, label: info.label, kind: info.kind, why, short, nExp });
+      const why = rare ? `erst ${nExp}× in den ausgewerteten Zeiträumen – gerechnet wird ab ${MIN_EXP}× mit und ${MIN_EXP}× ohne`
+        : `${info.kind === 'tag' ? 'fast jeden Tag' : 'fast immer benutzt'} – zum Vergleich fehlen ${cnt.abend[0] >= cnt.morgen[0] ? 'Abende' : 'Morgen'} ohne (mindestens ${MIN_EXP})`;
+      out.skipped.push({ id: f, label: info.label, kind: info.kind, why, nExp });
       continue;
     }
     elig.push({ id: f, members: [f], label: info.label, kind: info.kind, product: info.product, nExp, nNot, slots: slotsOk });
@@ -321,15 +320,14 @@ export function influenceReport(input) {
       const why = after ? `erst ab ${fmtD(blockDate(lo))} benutzt – danach noch keine ausgewertete Fotoserie`
         : before ? 'nur vor Beginn der Auswertung benutzt'
           : 'nur vor Beginn und nach der letzten ausgewerteten Fotoserie benutzt';
-      const short = after ? `erst seit ${fmtD(blockDate(lo))}` : before ? 'nur vor Beginn benutzt' : 'außerhalb der Zeiträume';
-      out.skipped.push({ id: `p:${pr.id}`, label: pr.name, kind: pr.type === 'Reinigung' ? 'reinigung' : 'produkt', why, short, nExp: 0 });
+      out.skipped.push({ id: `p:${pr.id}`, label: pr.name, kind: pr.type === 'Reinigung' ? 'reinigung' : 'produkt', why, nExp: 0 });
     }
     // 3.9.9: jedes Produkt der Liste erscheint – auch eins, das noch nie in der Pflege angetippt wurde
     const listed = new Set([...elig.map((f) => f.id), ...out.skipped.map((x) => x.id)]);
     for (const pr of input.products) {
       if (pr.archived || listed.has(`p:${pr.id}`)) continue;
       out.skipped.push({ id: `p:${pr.id}`, label: pr.name, kind: pr.type === 'Reinigung' ? 'reinigung' : 'produkt',
-        why: 'noch in keiner Pflege eingetragen', short: 'noch nie eingetragen', nExp: 0 });
+        why: 'noch in keiner Pflege eingetragen', nExp: 0 });
     }
   }
   // Produkte zuerst, Rasur/Sport/Zucker danach, sonst alphabetisch
