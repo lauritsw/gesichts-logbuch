@@ -14,6 +14,7 @@ import { captureIdle, makeYielder } from './util.js';
 export const MAP_SIZE = 2048; // 3.3: doppelt so fein (vorher 1024), Fotos in voller Größe
 export const PIMPLE_TYPES = ['Mitesser offen', 'Mitesser geschlossen', 'Papel', 'Pustel', 'Knoten', 'Zyste', 'Weiß nicht'];
 export const MAP_VERSION = 7; // 3.9.7: Fotowahl wieder wie 3.9.5, obere Stirn kleiner, bikubisch (3.5.0: an der Bezugskarte ausgerichtet)
+// 3.9.12 ohne neue Version: Doppelbilder-Korrektur gilt für neue Karten; alte über „Karte neu berechnen“
 export const GRID = 64;
 const MEAS_STEP = 2; // Zonen/Raster: jedes 2. Pixel messen – gleich viele Werte wie früher bei 1024
 const SAMPLE_STEP = MEAS_STEP * Math.max(2, Math.round(MAP_SIZE / 320)); // etwa gleich viele Proben wie früher
@@ -21,7 +22,11 @@ export const PHOTO_MAX = 4096; // Fotos für die Karte nicht verkleinern (12-MP-
 const MIN_FACING = 0.12; // flacher zur Kamera geneigte Stellen eines Fotos werden nicht genutzt
 const LOWF = 4;          // grobe Ebene in ¼ Auflösung (512 × 512)
 const R_LOW = 5;         // Weichzeichner der groben Ebene (≈ 22 Kartenpixel)
-const TAU = 0.02;        // wie hart zwischen Fotos gewechselt wird
+const TAU = 0.02;        // wie hart zwischen Fotos gewechselt wird (Helligkeit, grobe Ebene)
+// 3.9.12: Feine Einzelheiten nur aus einem Foto je Stelle. Mit TAU wurden sie in breiten Streifen aus zwei
+// Fotos gemischt; passen deren Gesichtspunkte nur ein paar Pixel nicht zusammen, erscheint ein Pickel
+// dort doppelt (Doppelbild). Jetzt wechselt das Foto für die Einzelheiten an einer schmalen Naht.
+const TAU_H = 0.002;
 const FRONT_BIAS = 0.12; // 3.4.1: Frontfoto bevorzugen – Seitenfotos nur, wo sie klar besser sind
 const R_SEL = 10;        // Glättung der Auswahl (≈ 40 Kartenpixel) → große zusammenhängende Flächen
 const R_GAIN = 16;       // örtlicher Helligkeitsausgleich der Seitenfotos (≈ 65 Kartenpixel)
@@ -369,16 +374,24 @@ export async function composeMap(photos, { normalize = true } = {}) {
   }
   const Qmax = new Float32Array(LL).fill(-1);
   for (const l of lay) for (let q = 0; q < LL; q++) if (l.F[q] > 0 && l.Q[q] > Qmax[q]) Qmax[q] = l.Q[q];
-  const selSum = new Float32Array(LL);
+  const selSum = new Float32Array(LL), hSum = new Float32Array(LL);
   for (const l of lay) {
-    const sel = new Float32Array(LL);
-    for (let q = 0; q < LL; q++) if (l.F[q] > 0) { sel[q] = Math.exp((l.Q[q] - Qmax[q]) / TAU); selSum[q] += sel[q]; }
-    l.sel = sel;
+    const sel = new Float32Array(LL), selH = new Float32Array(LL);
+    for (let q = 0; q < LL; q++) if (l.F[q] > 0) {
+      sel[q] = Math.exp((l.Q[q] - Qmax[q]) / TAU); selSum[q] += sel[q];
+      selH[q] = Math.exp((l.Q[q] - Qmax[q]) / TAU_H); hSum[q] += selH[q];
+    }
+    l.sel = sel; l.selH = selH;
   }
   for (const l of lay) {
-    for (let q = 0; q < LL; q++) if (selSum[q] > 0) l.sel[q] /= selSum[q];
-    // dieselbe Auswahl für beide Ebenen: feine Einzelheiten mit schmalem, Helligkeit mit breitem Übergang
-    l.wH = boxBlur(l.sel.slice(), L, 1, 2);
+    for (let q = 0; q < LL; q++) {
+      if (selSum[q] > 0) l.sel[q] /= selSum[q];
+      if (hSum[q] > 0) l.selH[q] /= hSum[q];
+    }
+    // gleiche Auswahl (Qualität Q) für beide Ebenen: feine Einzelheiten aus einem Foto mit schmaler Naht,
+    // Helligkeit mit breitem Übergang
+    l.wH = boxBlur(l.selH, L, 1, 2);
+    l.selH = null;
     l.wL = boxBlur(l.sel, L, R_LOW, 3);
     await tick();
   }

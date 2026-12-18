@@ -717,13 +717,16 @@ async function undoRestore(pimples, maps, sids) {
 // Morgenpflege desselben Tages fehlten also. Die Pickel der ersten geprüften Serie (Ausgangsstand)
 // zählen nicht als neu.
 // ---------------------------------------------------------------------------
+// 3.9.12: Azelainsäure dazu – Brennen, Schmerzen und Juckreiz an der Auftragsstelle sind laut Fachinformation
+// (Finacea 15 % Gel) sehr häufig (≥ 1/10), Trockenheit häufig. Nicht als „Purging“-Gruppe: dafür fehlen Belege.
 export const STRONG_LABEL = {
   'Retinoid': 'Retinoid',
   'Säure (BHA)': 'Salicylsäure (BHA)',
   'Fruchtsäure (AHA)': 'Fruchtsäure (AHA)',
   'Benzoylperoxid': 'Benzoylperoxid',
+  'Azelainsäure': 'Azelainsäure',
 };
-const STRONG_SHORT = { 'Retinoid': 'Retinoid', 'Säure (BHA)': 'Salicylsäure', 'Fruchtsäure (AHA)': 'Fruchtsäure', 'Benzoylperoxid': 'Benzoylperoxid' };
+const STRONG_SHORT = { 'Retinoid': 'Retinoid', 'Säure (BHA)': 'Salicylsäure', 'Fruchtsäure (AHA)': 'Fruchtsäure', 'Benzoylperoxid': 'Benzoylperoxid', 'Azelainsäure': 'Azelainsäure' };
 // Reizquellen: starke Wirkstoffe und Rasur
 export const IRRITANT_LABEL = { ...STRONG_LABEL, Rasur: 'Rasur' };
 const PURGE_GROUPS = new Set(['Retinoid', 'Säure (BHA)', 'Fruchtsäure (AHA)']);
@@ -842,18 +845,28 @@ export function flareFor(date, slot, ctx, pre = null) {
   if (poissonTail(me.n, lam) >= 0.05) return null;
 
   const strong = summarizeWindow(windowFor(b, expo), date, firstUseMap);
-  // übrige Pflege in den 24 Stunden davor (ohne starke Wirkstoffe); neue Produkte gesondert
-  const others = [], newOnes = [];
+  // 3.9.12: neue Produkte (seit höchstens 5 Tagen) im selben 48-Stunden-Fenster wie die starken Wirkstoffe,
+  // mit Zeitpunkt – vorher nur 24 Stunden und nur angezeigt, wenn sonst nichts dastand.
+  const newMap = new Map();
+  for (const ses of sessions.filter((x) => { const d = b - blockOfS(x.date, x.slot); return d >= 1 && d <= WIN_BLOCKS; })) {
+    for (const e of ses.products || []) {
+      const pr = productsById.get(e.id);
+      const first = pr && firstUseMap.get(pr.id);
+      if (!first || dayDiff(first, date) > 5) continue;
+      if (!newMap.has(pr.id)) newMap.set(pr.id, { name: pr.name, uses: [] });
+      newMap.get(pr.id).uses.push(whenText(ses.date, date, ses.slot));
+    }
+  }
+  const newOnes = [...newMap.values()].map((x) => ({ ...x, uses: [...new Set(x.uses)] }));
+  // übrige Pflege in den 24 Stunden davor (ohne starke Wirkstoffe und ohne neue Produkte)
+  const others = [];
   const seen = new Set();
   for (const ses of sessions.filter((x) => { const d = b - blockOfS(x.date, x.slot); return d >= 1 && d <= 2; })) {
     for (const e of ses.products || []) {
       const pr = productsById.get(e.id);
-      if (!pr || seen.has(pr.id) || strongIn(pr).size) continue;
+      if (!pr || seen.has(pr.id) || strongIn(pr).size || newMap.has(pr.id)) continue;
       seen.add(pr.id);
-      const first = firstUseMap.get(pr.id);
-      const isNew = first && dayDiff(first, date) <= 5;
-      if (isNew) newOnes.push(pr.name);
-      others.push(isNew ? `${pr.name} (neu)` : pr.name);
+      others.push(pr.name);
     }
   }
 
@@ -878,21 +891,21 @@ export function flareFor(date, slot, ctx, pre = null) {
   }
   // Reizquellen: starke Wirkstoffe, Rasur, neue Produkte
   const irritants = strong.map((g) => g.label);
-  for (const nm of newOnes) irritants.push(`${nm} (neu)`);
+  for (const x of newOnes) irritants.push(`${x.name} (neu)`);
   const strongUses = strong.filter((g) => g.group !== 'Rasur');
   const totalUses = strongUses.reduce((s, g) => s + g.nUses, 0);
   const load = strongUses.length >= 2 ? `${strongUses.length} starke Wirkstoffe innerhalb von 48 Stunden`
     : totalUses >= 3 ? `${totalUses} Anwendungen innerhalb von 48 Stunden` : null;
   const recent = strongUses.filter((g) => PURGE_GROUPS.has(g.group) && g.daysSinceStart != null && g.daysSinceStart <= PURGE_DAYS);
 
-  const ev = { ready: true, date, slot, n: me.n, expected: Math.round(lam * 10) / 10, baseN: base.length, mixed, strong, others, irritation: false, assessment: null };
+  const ev = { ready: true, date, slot, n: me.n, expected: Math.round(lam * 10) / 10, baseN: base.length, mixed, strong, newOnes, others, irritation: false, assessment: null };
   if (signs.length) {
     ev.irritation = true;
-    ev.assessment = { kind: 'reizung', signs, irritants: [...new Set(irritants)], load, sources: ['aadHabits'] };
+    ev.assessment = { kind: 'reizung', signs, irritants: [...new Set(irritants)], load };
   } else if (recent.length) {
-    ev.assessment = { kind: 'anfang', group: recent[0].label, days: recent[0].daysSinceStart, load, sources: ['adapalene', 'purging'] };
-  } else if (strong.length) {
-    ev.assessment = { kind: 'moeglich', load, sources: ['aadHabits'] };
+    ev.assessment = { kind: 'anfang', group: recent[0].label, days: recent[0].daysSinceStart, load };
+  } else if (strong.length || newOnes.length) {
+    ev.assessment = { kind: 'moeglich', load };
   }
   return ev;
 }

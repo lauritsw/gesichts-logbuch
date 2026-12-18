@@ -3,7 +3,7 @@
 // Auslöser von Kontaktallergien (Duftstoffe, bestimmte Konservierer) markieren.
 
 // Erhöhen, wenn sich die Erkennung ändert → gespeicherte Produkte werden neu eingeordnet
-export const INCI_VERSION = 3; // 3.9.1: Säuren in kleiner Menge (minor)
+export const INCI_VERSION = 4; // 3.9.1: Säuren in kleiner Menge (minor); 3.9.12: auch Azelainsäure
 
 export const TAG_LABELS = {
   wirkstoff: 'Wirkstoff',
@@ -317,6 +317,7 @@ export function normalizeIngredient(raw) {
 // (VO 1223/2009 Art. 19). Alles nach einem Konservierer mit EU-Höchstmenge ≤ 1 % (z. B. Phenoxyethanol)
 // ist also höchstens 1 %. Ohne Angabe gilt eine Fruchtsäure außerdem erst unter den ersten 6 Stoffen als
 // Peeling-Wirkstoff. Eine eingetragene Konzentration geht immer vor (AHA ab 3 %, Salicylsäure ab 0,5 %).
+// 3.9.12: Azelainsäure ebenso – nach einem Konservierer (≤ 1 %) bzw. unter 1 % zählt sie nicht als Reizquelle.
 const ONE_PCT_MARKERS = new Set(['phenoxyethanol', 'potassiumsorbate', 'sorbicacid', 'chlorphenesin', 'dehydroaceticacid',
   'sodiumdehydroacetate', 'benzylalcohol', 'methylparaben', 'ethylparaben', 'propylparaben', 'butylparaben',
   'methylisothiazolinone', 'methylchloroisothiazolinone']);
@@ -326,12 +327,12 @@ export function markMinorAcids(list, concentrations = {}) {
   list.forEach((ing, idx) => {
     delete ing.minor;
     const g = ing.group;
-    if (g !== 'Fruchtsäure (AHA)' && g !== 'Säure (BHA)') return;
+    if (g !== 'Fruchtsäure (AHA)' && g !== 'Säure (BHA)' && g !== 'Azelainsäure') return;
     const c = concNum(concentrations[ing.key] ?? ing.conc);
     const afterMarker = marker >= 0 && idx > marker;
     let minor;
-    if (c != null) minor = g === 'Säure (BHA)' ? c < 0.5 : c < 3;
-    else minor = g === 'Säure (BHA)' ? afterMarker : afterMarker || idx >= 6;
+    if (c != null) minor = g === 'Säure (BHA)' ? c < 0.5 : g === 'Azelainsäure' ? c < 1 : c < 3;
+    else minor = g === 'Fruchtsäure (AHA)' ? afterMarker || idx >= 6 : afterMarker;
     if (minor) ing.minor = true;
   });
   return list;

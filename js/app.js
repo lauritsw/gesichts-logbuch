@@ -825,7 +825,7 @@ function zoneIrrText(z) {
 function flareAssessText(ev) {
   const a = ev.assessment;
   if (!a) return '';
-  const label = ev.strong.map((g) => g.label).join(' und ');
+  const label = [...ev.strong.map((g) => g.label), ...newOnly(ev).map((x) => `„${x.name}“`)].join(' oder ');
   let t;
   if (a.kind === 'reizung') {
     t = `Zeichen gereizter Haut: ${a.signs.join('; ')}. Die Pickel kommen dann eher von der Reizung als von der übrigen Pflege.`
@@ -838,11 +838,18 @@ function flareAssessText(ev) {
   if (a.load) t += ` Dazu: ${a.load}.`;
   return esc(t);
 }
+// 3.9.12: neues Produkt? (Produktname ggf. mit Konzentration „Name (15 %)“)
+const isNewProd = (ev, p) => (ev.newOnes || []).some((x) => p === x.name || p.startsWith(`${x.name} (`));
+// neue Produkte ohne starken Wirkstoff (die mit starkem Wirkstoff stehen schon beim Wirkstoff)
+const newOnly = (ev) => (ev.newOnes || []).filter((x) => !ev.strong.some((g) => g.products.some((p) => p === x.name || p.startsWith(`${x.name} (`))));
 function flareHtml(ev, { title = true } = {}) {
   let h = `${title ? '<strong>Mehr neue Pickel als üblich:</strong> ' : ''}${ev.n} neu markiert, üblich wären etwa ${fmtNum(ev.expected)}${ev.mixed ? ' (Vergleich noch ungenau)' : ''}.`;
-  if (ev.strong.length) {
-    h += `<br><span class="small">Davor (48 Std.): ${ev.strong.map((g) => `${esc(g.label)}${g.products.length ? ` aus ${esc(g.products.map((p) => `„${p}“`).join(', '))}` : ''} ${esc(g.uses.join(', '))}`).join(' · ')}</span>`;
-  }
+  // 3.9.12: neue Produkte stehen mit dabei (mit starkem Wirkstoff: beim Wirkstoff als „(neu)“)
+  const before = [
+    ...ev.strong.map((g) => `${esc(g.label)}${g.products.length ? ` aus ${esc(g.products.map((p) => `„${p}“${isNewProd(ev, p) ? ' (neu)' : ''}`).join(', '))}` : ''} ${esc(g.uses.join(', '))}`),
+    ...newOnly(ev).map((x) => `„${esc(x.name)}“ (neu) ${esc(x.uses.join(', '))}`),
+  ];
+  if (before.length) h += `<br><span class="small">Davor (48 Std.): ${before.join(' · ')}</span>`;
   if (ev.assessment) h += `<br><span class="small">${flareAssessText(ev)}</span>`;
   else if (ev.others.length) h += `<br><span class="small">Davor: ${esc(ev.others.join(', '))}</span>`;
   return h;
@@ -1296,7 +1303,7 @@ async function openMapViewer(startSid) {
 const AN_TABS = { pickel: 'Pickel', roetung: 'Rötung' };
 const AN_TABS_OLD = { einfluss: 'pickel', reizung: 'roetung' };
 actions['an-tab'] = (el) => { state.anTab = el.dataset.v; render({ keepScroll: false }); };
-const STRONG_TAG = { 'Retinoid': 'Retinoid', 'Säure (BHA)': 'Salicylsäure', 'Fruchtsäure (AHA)': 'Fruchtsäure', 'Benzoylperoxid': 'Benzoylperoxid', Rasur: 'Rasur' };
+const STRONG_TAG = { 'Retinoid': 'Retinoid', 'Säure (BHA)': 'Salicylsäure', 'Fruchtsäure (AHA)': 'Fruchtsäure', 'Benzoylperoxid': 'Benzoylperoxid', 'Azelainsäure': 'Azelainsäure', Rasur: 'Rasur' };
 const LEGEND = '<p class="legend"><b>Tendenz</b> = erster Hinweis · <b>belastbar</b> = ab 4 Wochen Daten · Zusammenhänge, keine Beweise</p>';
 
 // Einflüsse: Zeitfenster je Faktor (lang für die Einzelheiten, kurz für die Hauptzeile)
@@ -1452,7 +1459,7 @@ VIEWS.auswertung = async () => {
     if (!S.flares.length) h += `<p class="hint">Keine Fotoserie mit deutlich mehr neuen Pickeln.</p>`;
     else h += S.flares.map((ev) => {
       const a = ev.assessment;
-      const labels = ev.strong.map((g) => STRONG_TAG[g.group] || g.label);
+      const labels = [...ev.strong.map((g) => `${STRONG_TAG[g.group] || g.label}${g.products.some((p) => isNewProd(ev, p)) ? ' (neu)' : ''}`), ...newOnly(ev).map((x) => `${x.name} (neu)`)];
       let note = '';
       if (a?.kind === 'reizung') note = `Haut gereizt${labels.length ? ` · davor: ${labels.join(', ')}` : ''}`;
       else if (a?.kind === 'anfang') note = `${a.group} erst seit ${a.days} Tag${a.days === 1 ? '' : 'en'} – Anfangsverschlechterung möglich`;

@@ -1,32 +1,21 @@
 // Bei jedem Update zusammen mit VERSION in sw.js erhöhen.
-export const APP_VERSION = '3.9.11';
+export const APP_VERSION = '3.9.12';
 
 // Neuerungen je Version – nach einem Update einmal angezeigt (neueste zuerst eintragen).
-// Sachlich und knapp formulieren, ohne persönliche Anrede.
+// 3.9.12 (Wunsch Laurits): nur neue Funktionen, ganz knapp, ohne Anrede. Fehlerbehebungen nicht eintragen –
+// eine Version ohne Eintrag zeigt nach dem Update kein Fenster.
 export const CHANGES = [
   {
-    v: '3.9.11',
-    items: [
-      'Fehler behoben: Die Auswertung ließ sich nicht öffnen, wenn eine Fotoserie deutlich mehr neue Pickel hatte.',
-    ],
+    v: '3.9.12',
+    items: ['Auffällig viele neue Pickel: auch Azelainsäure und neue Produkte als mögliche Auslöser.'],
   },
   {
     v: '3.9.10',
-    items: [
-      'Auswertung neu gegliedert: Pickel (Stand, Zusammenhänge, auffällige Fotoserien) und Rötung (Verlauf, röter als üblich).',
-      'Hautgefühl entfernt: keine Eingabe mehr, nicht mehr in der Auswertung. Bisherige Einträge bleiben im Backup gespeichert.',
-      'Zusammenhänge mit neuen Pickeln: oben die Ergebnisse, darunter alles noch Offene in einer Liste; der Grund erscheint beim Antippen.',
-      'Automatische Pickel-Erkennung vorerst ausgeschaltet, bis das Modell genauer ist (in den Einstellungen wieder einschaltbar). Die Trefferquote steht jetzt dort.',
-    ],
+    items: ['Auswertung in Pickel und Rötung gegliedert.', 'Hautgefühl entfernt.', 'Pickel-Erkennung vorerst aus.'],
   },
   {
     v: '3.9.9',
-    items: [
-      'Pickel abheilen: „Abgeheilt, Pickelmal bleibt“ oder „Abgeheilt ohne Mal“.',
-      'Einflüsse: Der Hinweis auf noch zu prüfende Vorschläge zählt nur Serien, die sich noch prüfen lassen.',
-      'Einflüsse: Alle Produkte stehen in der Liste; nicht auswertbare mit kurzem Grund.',
-      'Ein Produkt gilt erst als neu, wenn es frühestens 14 Tage nach dem ersten Pflege-Eintrag dazukommt.',
-    ],
+    items: ['Abheilen mit oder ohne Pickelmal.'],
   },
   {
     v: '3.9.8',
