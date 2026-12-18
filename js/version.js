@@ -1,10 +1,14 @@
 // Bei jedem Update zusammen mit VERSION in sw.js erhöhen.
-export const APP_VERSION = '3.9.12';
+export const APP_VERSION = '3.9.13';
 
 // Neuerungen je Version – nach einem Update einmal angezeigt (neueste zuerst eintragen).
 // 3.9.12 (Wunsch Laurits): nur neue Funktionen, ganz knapp, ohne Anrede. Fehlerbehebungen nicht eintragen –
 // eine Version ohne Eintrag zeigt nach dem Update kein Fenster.
 export const CHANGES = [
+  {
+    v: '3.9.13',
+    items: ['Farbe von Pickelmalen abgeheilter Pickel wählbar.'],
+  },
   {
     v: '3.9.12',
     items: ['Auffällig viele neue Pickel: auch Azelainsäure und neue Produkte als mögliche Auslöser.'],

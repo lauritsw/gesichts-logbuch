@@ -1078,15 +1078,16 @@ function openPimpleSheet(p, { date = state.date, onDone = null } = {}) {
   } else {
     const n = dayDiff(p.firstDate, p.healedDate);
     info = `Abgeheilt am ${fmtDayShort(p.healedDate)} nach ${n} Tag${n === 1 ? '' : 'en'}`;
-    if (['rot', 'braun', 'rot-braun'].includes(p.markType)) info += ` · Pickelmal: ${p.markType}`;
     if (p.fadedDate) info += p.fadedDate === p.healedDate ? ' · ohne Mal' : ` · Mal verschwunden am ${fmtDayShort(p.fadedDate)}`;
   }
   if (isMal) {
     const n = dayDiff(p.firstDate, d);
     info = `Selbst markiert ${n === 0 ? 'heute' : `vor ${n} Tag${n === 1 ? '' : 'en'}`}${p.fadedDate ? ` · Mal verschwunden am ${fmtDayShort(p.fadedDate)}` : ''}`;
   }
-  const choices = isMal ? MARK_ITEMS.filter((x) => x.kind === 'mal') : [];
-  const cur = itemFor(p);
+  // 3.9.13: Farbe wählbar bei selbst markierten Malen und bei abgeheilten Pickeln mit Mal
+  const healedMark = !isMal && !active && !(p.fadedDate && p.fadedDate === p.healedDate);
+  const choices = isMal || healedMark ? MARK_ITEMS.filter((x) => x.kind === 'mal') : [];
+  const cur = isMal ? itemFor(p) : MARK_ITEMS.find((x) => x.kind === 'mal' && x.markColor === (p.markColor || 'rot'));
   const el = openSheet(`
     <div class="sheet-head"><h2>${isMal ? 'Pickelmal' : active ? 'Pickel' : 'Pickelmal'}</h2><button class="linkbtn" data-action="sheet-close">Fertig</button></div>
     <p class="hint">${esc(ZONE_LABELS[p.zone] || '')} · ${esc(info)}</p>
@@ -1109,7 +1110,7 @@ function openPimpleSheet(p, { date = state.date, onDone = null } = {}) {
     const c = e.target.closest('[data-pt]');
     if (c) {
       const it = MARK_ITEMS.find((x) => x.key === c.dataset.pt);
-      if (isMal) { p.markColor = it.markColor; p.markType = it.markColor; }
+      if (isMal || healedMark) { p.markColor = it.markColor; p.markType = it.markColor; }
       el.querySelectorAll('[data-pt]').forEach((b) => b.classList.toggle('on', b === c));
       await db.put('pimples', p);
       done();

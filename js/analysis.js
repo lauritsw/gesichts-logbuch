@@ -569,7 +569,7 @@ export function healedNear(pimples, u, v, date) {
 }
 // „Doch nicht abgeheilt“: alles, was beim Abheilen gesetzt wurde, zurücknehmen
 export function unheal(p) {
-  p.healedDate = null; p.marks = {}; p.markType = null; p.fadedDate = null;
+  p.healedDate = null; p.marks = {}; p.markType = null; p.fadedDate = null; delete p.markColor;
   return p;
 }
 
@@ -596,29 +596,12 @@ export async function updateMarks(pimples, maps) {
     if (p.mv !== MAP_VERSION) { p.marks = {}; p.mv = MAP_VERSION; dirty = true; }
     // Messungen von Karten, deren Fotos gelöscht sind, zählen nicht mehr
     for (const k of Object.keys(p.marks || {})) if (!sids.has(k)) { delete p.marks[k]; dirty = true; }
+    // 3.9.13: Die Farbe eines Pickelmals ist immer die gewählte (Standard rot) – auch bei abgeheilten Pickeln.
+    // Vorher setzte bei ihnen die Messung die Farbe, und zwar die erste: Sie stammte oft noch vom Morgen des
+    // Abheiltags (Pickel noch da) oder von einer dunklen Kruste – das Mal wurde dann dauerhaft „braun“.
     if (!p.deleted && p.healedDate && !p.fadedDate) {
-      let after = maps.filter((m) => m.date >= p.healedDate && m.slot === 'morgen');
-      if (!after.length) after = maps.filter((m) => m.date >= p.healedDate);
-      p.marks = p.marks || {};
-      for (const m of after) {
-        if (p.marks[m.sessionId] !== undefined) continue;
-        // 3.9.2: eine nicht lesbare Karte überspringen statt die ganze Auswertung abbrechen
-        let img;
-        try { img = await mapImage(m); } catch (e) { console.warn('Karte nicht lesbar', m.sessionId, e); continue; }
-        const r = measureSpot(img, p.u, p.v);
-        p.marks[m.sessionId] = r ? { date: m.date, ...r } : null;
-        dirty = true;
-      }
-      if (p.kind === 'mal') {
-        // selbst markiert: Farbe bleibt wie gewählt
-        if (p.markType !== p.markColor) { p.markType = p.markColor || 'rot'; dirty = true; }
-      } else {
-        const series = Object.values(p.marks).filter(Boolean).sort((a, b) => a.date.localeCompare(b.date));
-        if (series.length) { // ohne Messung (z. B. Karten werden gerade neu berechnet) Farbe behalten
-          const kind = series.map(markKind).find((k) => MARK_COLORS.includes(k)) || null; // null = Farbe nicht messbar
-          if (p.markType !== kind) { p.markType = kind; dirty = true; }
-        }
-      }
+      const c = p.markColor || 'rot';
+      if (p.markType !== c) { p.markType = c; dirty = true; }
     }
     if (dirty) { await db.put('pimples', p); changed.push(p.id); }
   }
