@@ -18,6 +18,12 @@ export const MARK_ITEMS = [
 
 export const PIMPLE_ITEMS = MARK_ITEMS.filter((x) => x.kind === 'pickel');
 
+// 3.10.0: Produkte, die nur auf einzelne Stellen kommen. In der Pflege werden die Stellen auf der Karte
+// angetippt; fürs ganze Gesicht (Einflüsse, „Davor“) zählen sie nicht – sie kommen ja erst auf schon
+// vorhandene Pickel.
+export const SPOT_TYPES = ['Zinksalbe', 'Pickel-Patch'];
+export const isSpotProduct = (p) => SPOT_TYPES.includes(p?.type);
+
 export function itemFor(p) {
   if (p?.kind === 'mal') return MARK_ITEMS.find((x) => x.kind === 'mal' && x.markColor === (p.markColor || 'rot'));
   return MARK_ITEMS[0];

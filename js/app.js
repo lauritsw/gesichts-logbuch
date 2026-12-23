@@ -19,7 +19,7 @@ import { buildBackup, shareOrDownload, restoreBackup } from './backup.js';
 import { APP_VERSION, CHANGES } from './version.js';
 import { firstUse } from './knowledge.js';
 import { MAP_VERSION, ZONE_LABELS, GRID } from './facemap.js';
-import { MARK_ITEMS, itemFor, itemIcon, markerClass } from './types.js';
+import { MARK_ITEMS, itemFor, itemIcon, markerClass, SPOT_TYPES, isSpotProduct } from './types.js';
 
 const state = {
   tab: 'heute',
@@ -48,7 +48,7 @@ const SLOT_HINT = {
   morgen: 'Direkt nach dem Aufstehen – vor dem Waschen und vor der Rasur.',
   abend: 'Direkt nach dem Waschen – vor dem Eincremen, ohne Wartezeit.',
 };
-const PRODUCT_TYPES = ['Reinigung', 'Toner', 'Serum', 'Creme', 'Sonnenschutz', 'Sonstiges'];
+const PRODUCT_TYPES = ['Reinigung', 'Toner', 'Serum', 'Creme', 'Sonnenschutz', ...SPOT_TYPES, 'Sonstiges'];
 const ZUCKER = ['wenig', 'mittel', 'viel'];
 
 const sid = (date, slot) => `${date}_${slot}`;
@@ -440,7 +440,8 @@ VIEWS.heute = async () => {
   // Gesichtskarte
   if (photos.length) {
     const days = await db.getAll('days');
-    h += await mapCardHtml(date, slot, photos, { days, sessions, productsById: prodById, firstUseMap: firstUse(sessions) });
+    const faceSes = (await import('./analysis.js')).faceSessions(sessions, prodById);
+    h += await mapCardHtml(date, slot, photos, { days, sessions: faceSes, productsById: prodById, firstUseMap: firstUse(faceSes) });
   }
 
   // Pflege
@@ -467,10 +468,15 @@ VIEWS.heute = async () => {
       // 3.8: untereinander, gleich breit; ausgewählte oben in der Reihenfolge des Antippens
       const shown = applied.map((e) => prodById.get(e.id)).filter(Boolean);
       for (const p of active) if (!order.has(p.id)) shown.push(p);
+      // 3.10.0: Zinksalbe / Pickel-Patch: Stellen auf der Karte; Antippen öffnet die Karte
+      const entryOf = new Map(applied.map((e) => [e.id, e]));
       h += `<div class="prod-rows">${shown.map((p) => {
         const n = order.get(p.id);
+        const spot = isSpotProduct(p);
+        const k = entryOf.get(p.id)?.spots?.length || 0;
+        const sub = spot ? (n ? (k === 1 ? '1 Stelle' : `${k} Stellen`) : 'Stellen auf der Karte antippen') : '';
         return `<button class="prod-row ${n ? 'on' : ''}" data-action="prod-toggle" data-id="${p.id}">
-          <span class="num">${n || ''}</span><span class="nm">${esc(p.name)}</span>${p.favorite ? '<span class="star">★</span>' : ''}</button>`;
+          <span class="num">${n || ''}</span><span class="nm">${esc(p.name)}${sub ? `<span class="sub">${sub}</span>` : ''}</span>${p.favorite ? '<span class="star">★</span>' : ''}</button>`;
       }).join('')}</div>`;
       if (applied.length || session.water) h += `<div style="margin-top:10px"><button class="linkbtn" data-action="prod-reset">Auswahl leeren</button></div>`;
     }
@@ -604,6 +610,8 @@ actions['day-set'] = async (el) => {
 actions['prod-toggle'] = async (el) => {
   const s = await getSession(state.date, state.slot);
   const id = el.dataset.id;
+  const prod = await db.get('products', id);
+  if (isSpotProduct(prod)) { await openSpots(s, prod); return; }
   const i = s.products.findIndex((e) => e.id === id);
   if (i >= 0) s.products.splice(i, 1);
   else {
@@ -631,11 +639,55 @@ actions['prod-same'] = async (el) => {
   if (!from) return;
   const s = await getSession(state.date, state.slot);
   const now = Date.now();
-  s.products = from.products.map((e, i) => ({ id: e.id, at: now + i }));
+  s.products = from.products.map((e, i) => ({ id: e.id, at: now + i, ...(e.spots ? { spots: e.spots.map((x) => ({ ...x })) } : {}) }));
   s.water = !!from.water;
   await saveSession(s);
   render();
 };
+// 3.10.0: Stellen für Zinksalbe / Pickel-Patch auf der Gesichtskarte antippen. Karte dieser Fotoserie,
+// sonst die letzte davor; zur Orientierung mit den Pickeln und Pickelmalen von heute.
+async function openSpots(s, prod) {
+  const an = await import('./analysis.js');
+  const maps = (await an.allMaps()).filter((m) => m.blob && (m.date < s.date || (m.date === s.date && (s.slot === 'abend' || m.slot === 'morgen'))));
+  maps.sort((a, b) => (a.date + (a.slot === 'abend' ? 1 : 0)).localeCompare(b.date + (b.slot === 'abend' ? 1 : 0)));
+  const map = maps.find((m) => m.sessionId === s.id) || maps.at(-1);
+  const i = s.products.findIndex((e) => e.id === prod.id);
+  const save = async (spots) => {
+    const cur = await getSession(s.date, s.slot);
+    const j = cur.products.findIndex((e) => e.id === prod.id);
+    if (j >= 0) cur.products[j] = { ...cur.products[j], spots };
+    else cur.products.push({ id: prod.id, at: Date.now(), spots });
+    await saveSession(cur);
+  };
+  if (!map) {
+    // ohne Gesichtskarte: nur an/aus
+    const cur = await getSession(s.date, s.slot);
+    const j = cur.products.findIndex((e) => e.id === prod.id);
+    if (j >= 0) cur.products.splice(j, 1); else cur.products.push({ id: prod.id, at: Date.now() });
+    await saveSession(cur);
+    if (j < 0) toast('Noch keine Gesichtskarte – Stellen lassen sich nach der ersten Fotoserie eintragen', 3500);
+    render();
+    return;
+  }
+  const { active, marks } = an.pimplesAt(await an.loadPimples(), s.date, s.slot);
+  const url = URL.createObjectURL(map.blob);
+  const me = await import('./mapedit.js');
+  me.openSpotPicker({
+    title: `${prod.type === 'Pickel-Patch' ? 'Patch' : 'Zinksalbe'} – wo?`,
+    sub: map.sessionId === s.id ? '' : `Karte vom ${fmtDayShort(map.date)} ${map.slot === 'morgen' ? 'morgens' : 'abends'}`,
+    mapUrl: url, kind: prod.type, items: [...marks, ...active],
+    spots: i >= 0 ? s.products[i].spots || [] : [],
+    canRemove: i >= 0,
+    onSave: save,
+    onRemove: async () => {
+      const cur = await getSession(s.date, s.slot);
+      cur.products = cur.products.filter((e) => e.id !== prod.id);
+      await saveSession(cur);
+    },
+    onClose: () => { URL.revokeObjectURL(url); render(); },
+  });
+}
+
 actions['prod-reset'] = async () => {
   const s = await getSession(state.date, state.slot);
   s.products = [];
@@ -1421,7 +1473,8 @@ VIEWS.auswertung = async () => {
 
   const tab = AN_TABS[state.anTab] ? state.anTab : 'pickel';
   const rep = await an.computeReport();
-  const [products, sessions] = await Promise.all([db.getAll('products'), db.getAll('sessions')]);
+  const [products, sessionsAll] = await Promise.all([db.getAll('products'), db.getAll('sessions')]);
+  const sessions = an.faceSessions(sessionsAll, new Map(products.map((p) => [p.id, p]))); // 3.10.0: ohne Zinksalbe/Patches
 
   let h = `<h1 class="page-title">Auswertung</h1>
     <div class="seg big an-tabs">${Object.entries(AN_TABS).map(([k, l]) => `<button data-action="an-tab" data-v="${k}" class="${k === tab ? 'on' : ''}">${l}</button>`).join('')}</div>`;

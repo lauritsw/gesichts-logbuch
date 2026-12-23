@@ -410,3 +410,181 @@ export async function openMapEditor(opts) {
 }
 
 function round4(x) { return Math.round(x * 10000) / 10000; }
+
+// ---------------------------------------------------------------------------
+// 3.10.0: Stellen für Zinksalbe / Pickel-Patch antippen
+// ---------------------------------------------------------------------------
+// opts: { title, sub, mapUrl, kind: 'Zinksalbe'|'Pickel-Patch', items (Pickel/Male zur Orientierung),
+//         spots [{u, v, pid}], canRemove, onSave(spots), onRemove(), onClose }
+// Tippen = Stelle setzen (auf einem Pickel: genau auf ihn), erneut tippen = entfernen; zwei Finger = zoomen.
+// Gedrückt halten = Lupe; mit dem Finger genau hinschieben, loslassen = Stelle setzen (auf einer Stelle:
+// sie verschieben).
+export function openSpotPicker(opts) {
+  const patch = opts.kind === 'Pickel-Patch';
+  const root = document.createElement('div');
+  root.className = 'mapedit spotpick';
+  root.innerHTML = `
+    <div class="me-bar">
+      <button class="btn small" data-sp="cancel">Abbrechen</button>
+      <div class="grow me-title">${esc(opts.title)}</div>
+      <button class="btn small primary" data-sp="save">Fertig</button>
+    </div>
+    <div class="me-view">
+      <div class="me-content"><img src="${opts.mapUrl}" alt="Gesichtskarte" draggable="false"></div>
+      <svg class="me-marks"></svg>
+      <div class="me-zoomhint">Mit zwei Fingern zoomen</div>
+    </div>
+    <div class="me-tip"><span data-sp-count></span>${opts.sub ? ` · ${esc(opts.sub)}` : ''}<br>Tippen = Stelle setzen · noch einmal tippen = entfernen · gedrückt halten = Lupe</div>
+    ${opts.canRemove ? '<div class="sp-foot"><button class="linkbtn danger" data-sp="remove">Heute nicht benutzt</button></div>' : '<div class="sp-foot"></div>'}
+    <div class="me-loupe" hidden><div class="lp-inner"><img src="${opts.mapUrl}" alt="" draggable="false"><svg preserveAspectRatio="none"></svg></div><div class="lp-cross"></div></div>`;
+  document.body.appendChild(root);
+  document.body.classList.add('no-scroll');
+  blockPageZoom(true);
+  const view = root.querySelector('.me-view'), content = root.querySelector('.me-content'), svg = root.querySelector('.me-marks');
+  const loupe = root.querySelector('.me-loupe'), lpInner = loupe.querySelector('.lp-inner');
+  const lpImg = lpInner.querySelector('img'), lpSvg = lpInner.querySelector('svg');
+  let hold = null; // { idx (verschobene Stelle oder -1), u, v } während Lupe
+  const spots = (opts.spots || []).map((x) => ({ ...x }));
+  const items = opts.items || [];
+  const zp = makeZoomPan(view, content, { onChange: () => draw() });
+  const layout = () => { const side = Math.min(view.clientWidth, view.clientHeight); zp.setBase(side, side); zp.apply(); };
+  const rMap = () => R_PX / Math.max(1, zp.baseW);
+
+  // Pickel/Male und Stellen zeichnen (x0, y0, w: Lage und Größe der Karte; r: Kreisradius)
+  function shapes(x0, y0, w, r) {
+    const pim = items.map((p) => `<circle cx="${(x0 + p.u * w).toFixed(1)}" cy="${(y0 + p.v * w).toFixed(1)}" r="${r.toFixed(1)}" class="${markerClass(p)}${p.kind === 'mal' || p.healedDate ? ' dashed' : ''}"/>`).join('');
+    const one = (x, extra = '') => {
+      const cx = x0 + x.u * w, cy = y0 + x.v * w, a = r * 1.25;
+      return patch
+        ? `<rect x="${(cx - a).toFixed(1)}" y="${(cy - a).toFixed(1)}" width="${(2 * a).toFixed(1)}" height="${(2 * a).toFixed(1)}" rx="${(a * 0.45).toFixed(1)}" class="spot patch${extra}"/>`
+        : `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${(r * 0.55).toFixed(1)}" class="spot salbe${extra}"/>`;
+    };
+    const sp = spots.filter((_, i) => !hold || i !== hold.idx).map((x) => one(x)).join('');
+    return pim + sp + (hold && hold.u != null ? one(hold, ' drag') : '');
+  }
+  function draw() {
+    const vr = view.getBoundingClientRect(), cr = content.getBoundingClientRect();
+    const w = cr.width || 1;
+    svg.innerHTML = shapes(cr.left - vr.left, cr.top - vr.top, w, rMap() * w);
+    root.querySelector('[data-sp-count]').textContent = spots.length === 1 ? '1 Stelle' : `${spots.length} Stellen`;
+  }
+  function uvAt(x, y) { const r = content.getBoundingClientRect(); return { u: (x - r.left) / r.width, v: (y - r.top) / r.height }; }
+  // Lupe über dem Finger (wie im Pickel-Editor)
+  function showLoupe(x, y) {
+    const { u, v } = uvAt(x, y);
+    if (u < 0 || u > 1 || v < 0 || v > 1) { loupe.hidden = true; hold.u = null; draw(); return; }
+    hold.u = u; hold.v = v;
+    const W = Math.max(zp.baseW * zp.scale * 2, zp.baseW * 3);
+    lpImg.style.width = lpSvg.style.width = `${W}px`;
+    lpImg.style.height = lpSvg.style.height = `${W}px`;
+    lpImg.style.transform = lpSvg.style.transform = `translate(${LOUPE / 2 - u * W}px, ${LOUPE / 2 - v * W}px)`;
+    lpSvg.setAttribute('viewBox', `0 0 ${W} ${W}`);
+    lpSvg.innerHTML = shapes(0, 0, W, rMap() * W);
+    let lx = x - LOUPE / 2, ly = y - LOUPE - 46;
+    if (ly < 60) ly = y + 46;
+    lx = Math.max(6, Math.min(window.innerWidth - LOUPE - 6, lx));
+    loupe.style.transform = `translate(${lx}px, ${ly}px)`;
+    loupe.hidden = false;
+    draw();
+  }
+  function near(list, x, y) {
+    const r = content.getBoundingClientRect();
+    let best = -1, bd = Math.max(HIT_PX, rMap() * r.width + 4);
+    list.forEach((p, i) => { const d = Math.hypot(r.left + p.u * r.width - x, r.top + p.v * r.height - y); if (d < bd) { bd = d; best = i; } });
+    return best;
+  }
+  function tapAt(x, y) {
+    const r = content.getBoundingClientRect();
+    const u = (x - r.left) / r.width, v = (y - r.top) / r.height;
+    if (u < 0 || u > 1 || v < 0 || v > 1) return;
+    const si = near(spots, x, y);
+    if (si >= 0) { spots.splice(si, 1); draw(); return; }
+    const pi = near(items, x, y);
+    if (pi >= 0) { const p = items[pi]; if (!spots.some((s) => s.pid === p.id)) spots.push({ u: p.u, v: p.v, pid: p.id }); }
+    else spots.push({ u: round4(u), v: round4(v) });
+    draw();
+  }
+
+  const pts = new Map();
+  let pinch = null, tap = null;
+  const stopHold = () => { if (tap) clearTimeout(tap.timer); hold = null; loupe.hidden = true; };
+  view.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    if (e.isPrimary) { pts.clear(); pinch = null; stopHold(); }
+    try { view.setPointerCapture?.(e.pointerId); } catch {}
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size === 2) {
+      stopHold(); tap = null; draw();
+      const [a, b] = [...pts.values()];
+      pinch = { d0: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+    } else if (pts.size === 1) {
+      const t = { x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, moved: false, pid: e.pointerId };
+      // gedrückt halten → Lupe; auf einer Stelle: diese verschieben
+      t.timer = setTimeout(() => {
+        if (tap !== t || t.moved) return;
+        hold = { idx: near(spots, t.x, t.y) };
+        showLoupe(t.x, t.y);
+      }, HOLD_MS);
+      tap = t;
+    }
+  });
+  view.addEventListener('pointermove', (e) => {
+    if (!pts.has(e.pointerId)) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch && pts.size >= 2) {
+      const [a, b] = [...pts.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y), mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+      zp.zoomAt(zp.scale * d / Math.max(1, pinch.d0), mx, my);
+      zp.panBy(mx - pinch.mx, my - pinch.my);
+      pinch = { d0: d, mx, my };
+      root.querySelector('.me-zoomhint')?.remove();
+    } else if (tap && tap.pid === e.pointerId) {
+      if (hold) { tap.x = e.clientX; tap.y = e.clientY; showLoupe(e.clientX, e.clientY); return; }
+      if (Math.hypot(e.clientX - tap.x0, e.clientY - tap.y0) > 7) tap.moved = true;
+      if (tap.moved && zp.scale > 1) zp.panBy(e.clientX - tap.x, e.clientY - tap.y);
+      tap.x = e.clientX; tap.y = e.clientY;
+    }
+  });
+  const end = (e, cancel) => {
+    pts.delete(e.pointerId);
+    if (pts.size < 2) pinch = null;
+    if (tap && tap.pid === e.pointerId) {
+      const t = tap; tap = null; clearTimeout(t.timer);
+      if (hold) { // Lupe: genau hier setzen bzw. hierher verschieben
+        const h = hold; hold = null; loupe.hidden = true;
+        if (!cancel && h.u != null) {
+          const r = content.getBoundingClientRect(), rr = rMap() * r.width;
+          let pid = null, bd = rr; // auf einem Pickel (innerhalb seines Kreises) losgelassen → ihm zuordnen
+          for (const p of items) { const d = Math.hypot((p.u - h.u) * r.width, (p.v - h.v) * r.height); if (d <= bd) { bd = d; pid = p.id; } }
+          const spot = { u: round4(h.u), v: round4(h.v), ...(pid ? { pid } : {}) };
+          if (h.idx >= 0) spots[h.idx] = spot; else spots.push(spot);
+        }
+        draw();
+        return;
+      }
+      if (!cancel && !t.moved) tapAt(e.clientX, e.clientY);
+    }
+  };
+  view.addEventListener('pointerup', (e) => end(e, false));
+  view.addEventListener('pointercancel', (e) => end(e, true));
+
+  function close() {
+    root.remove();
+    blockPageZoom(false);
+    document.body.classList.remove('no-scroll');
+    window.removeEventListener('resize', layout);
+    opts.onClose?.();
+  }
+  root.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-sp]');
+    if (!b) return;
+    const a = b.dataset.sp;
+    if (a === 'save') await opts.onSave?.(spots.map((x) => ({ u: round4(x.u), v: round4(x.v), ...(x.pid ? { pid: x.pid } : {}) })));
+    else if (a === 'remove') await opts.onRemove?.();
+    close();
+  });
+  window.addEventListener('resize', layout);
+  layout();
+  draw();
+  return { close };
+}

@@ -580,6 +580,15 @@ textarea.input { min-height: 140px; resize: vertical; line-height: 1.4; }
 }
 .prod-row.on .num { border-color: transparent; background: color-mix(in srgb, var(--accent-ink) 22%, transparent); }
 .prod-row .nm { flex: 1; min-width: 0; line-height: 1.3; overflow-wrap: anywhere; }
+.prod-row .nm .sub { display: block; font-size: 12.5px; font-weight: 400; opacity: .75; }
+/* 3.10.0: Stellen für Zinksalbe / Pickel-Patch */
+.spot { vector-effect: non-scaling-stroke; }
+.spot.salbe { fill: #fff; stroke: #1d1d1f; stroke-width: 2px; }
+.spot.patch { fill: rgba(255,255,255,.55); stroke: #1d1d1f; stroke-width: 2px; }
+.spot.drag { stroke: #e2392b; stroke-width: 2.6px; }
+.linkbtn.danger { color: var(--warm); }
+.spotpick .sp-foot { text-align: center; padding: 4px 12px 14px; min-height: 18px; }
+.spotpick .me-tip { padding-bottom: 6px; }
 .prod-row .star { flex: none; color: var(--gold); }
 .prod-row.on .star { color: inherit; }
 

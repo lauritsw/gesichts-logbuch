@@ -78,6 +78,8 @@ const OBF_FIELDS = [
 
 function guessType(tags = []) {
   const t = tags.join(' ');
+  if (/patch|pflaster|hydrocolloid/.test(t)) return 'Pickel-Patch';
+  if (/zinksalbe|zinkpaste|zinc-ointment|zinc-paste/.test(t)) return 'Zinksalbe';
   if (/sun|solaire|spf/.test(t)) return 'Sonnenschutz';
   if (/cleans|wash|demaquill|nettoy|reinig/.test(t)) return 'Reinigung';
   if (/toner|tonique|tonic|gesichtswasser|lotion-tonique|essence/.test(t)) return 'Toner';

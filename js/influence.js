@@ -21,6 +21,8 @@
 // – Überdispersion (Pearson) zur Verbreiterung der Bereiche.
 // Ergebnis je Faktor: Faktor auf die Pickelrate mit 95-%-Bereich (Laplace-Näherung).
 
+import { SPOT_TYPES } from './types.js';
+
 const SLOT_HOUR = { morgen: 8, abend: 22 };
 const MAX_GAP_BLOCKS = 4;      // mehr als 2 Tage ohne Fotoserie → neue Strecke
 const LAG_BLOCKS = 3;          // „später“: in einem der 3 Blöcke davor angewendet
@@ -327,7 +329,7 @@ export function influenceReport(input) {
     for (const pr of input.products) {
       if (pr.archived || listed.has(`p:${pr.id}`)) continue;
       out.skipped.push({ id: `p:${pr.id}`, label: pr.name, kind: pr.type === 'Reinigung' ? 'reinigung' : 'produkt',
-        why: 'noch in keiner Pflege eingetragen', nExp: 0 });
+        why: SPOT_TYPES.includes(pr.type) ? 'kommt nur auf einzelne Pickel – zählt nicht fürs ganze Gesicht' : 'noch in keiner Pflege eingetragen', nExp: 0 });
     }
   }
   // Produkte zuerst, Rasur/Sport/Zucker danach, sonst alphabetisch

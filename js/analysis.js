@@ -17,6 +17,17 @@ import { alignToRef, warpMap, toRefFrame } from './align.js';
 import { activeGroup } from './inci.js';
 import { reviewStart } from './influence.js';
 import { loadSettings } from './settings.js';
+import { isSpotProduct } from './types.js';
+
+// 3.10.0: Zinksalbe und Pickel-Patches kommen nur auf einzelne, schon vorhandene Pickel. Fürs ganze
+// Gesicht (Einflüsse, „Davor“, neue Produkte, Reizquellen) zählen sie daher nicht.
+export function faceSessions(sessions, productsById) {
+  return sessions.map((s) => {
+    const ps = s.products || [];
+    const keep = ps.filter((e) => !isSpotProduct(productsById.get(e.id)));
+    return keep.length === ps.length ? s : { ...s, products: keep };
+  });
+}
 
 // 3.9.10: Ist die Erkennung aus, werden offene Vorschläge nicht angezeigt – dann dürfen sie auch keine
 // Fotoserie als „noch nicht geprüft“ zurückhalten. Geprüfte Vorschläge bleiben (Ausgangsstand).
@@ -952,9 +963,10 @@ export function compareSeries(series) {
 function fmtShort(s) { const [, m, d] = s.split('-').map(Number); return `${d}.${m}.`; }
 
 export async function computeReport() {
-  const [maps, pimples, sessions, products, days, sugsAll, settings] = await Promise.all([
+  const [maps, pimples, sessionsAll, products, days, sugsAll, settings] = await Promise.all([
     allMaps(), loadPimples(), db.getAll('sessions'), db.getAll('products'), db.getAll('days'), db.getAll('suggestions'), loadSettings(),
   ]);
+  const sessions = faceSessions(sessionsAll, new Map(products.map((p) => [p.id, p])));
   const suggestions = suggestionsForAnalysis(sugsAll, settings);
   const vec = await chromoVectors(maps);
   const mornings = maps.filter((m) => m.slot === 'morgen');
