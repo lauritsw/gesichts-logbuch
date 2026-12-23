@@ -19,7 +19,7 @@ import { buildBackup, shareOrDownload, restoreBackup } from './backup.js';
 import { APP_VERSION, CHANGES } from './version.js';
 import { firstUse } from './knowledge.js';
 import { MAP_VERSION, ZONE_LABELS, GRID } from './facemap.js';
-import { MARK_ITEMS, itemFor, itemIcon, markerClass, SPOT_TYPES, isSpotProduct } from './types.js';
+import { MARK_ITEMS, itemFor, itemIcon, markerClass, markerScale, SPOT_TYPES, isSpotProduct } from './types.js';
 
 const state = {
   tab: 'heute',
@@ -920,7 +920,7 @@ function sugCircles(sugs, r = 2) {
 }
 
 function mapFigure(src, { active = [], marks = [], areas = [], sugs = [], tapSid = null, overlay = null } = {}) {
-  const circ = (p, dashed) => `<circle cx="${(p.u * 100).toFixed(2)}" cy="${(p.v * 100).toFixed(2)}" r="2" class="${markerClass(p)}${dashed ? ' dashed' : ''}"/>`;
+  const circ = (p, dashed) => `<circle cx="${(p.u * 100).toFixed(2)}" cy="${(p.v * 100).toFixed(2)}" r="${2 * markerScale(p)}" class="${markerClass(p)}${dashed ? ' dashed' : ''}"/>`;
   const pim = active.map((p) => circ(p, false)).join('');
   const mk = marks.map((p) => circ(p, true)).join('');
   const ar = areas.length ? `<path class="area" d="${cellsPath(areas.flatMap((a) => a.cells))}"/>` : '';
@@ -1140,9 +1140,14 @@ function openPimpleSheet(p, { date = state.date, onDone = null } = {}) {
   const healedMark = !isMal && !active && !(p.fadedDate && p.fadedDate === p.healedDate);
   const choices = isMal || healedMark ? MARK_ITEMS.filter((x) => x.kind === 'mal') : [];
   const cur = isMal ? itemFor(p) : MARK_ITEMS.find((x) => x.kind === 'mal' && x.markColor === (p.markColor || 'rot'));
+  // 3.11.0: Größe bei Pickeln (aktiv oder abgeheilt) – für den fairen Vergleich beim Abheilen
+  const sizes = isMal ? [] : MARK_ITEMS.filter((x) => x.kind === 'pickel');
+  const curSize = p.size === 'gross' ? 'pg' : p.size === 'normal' ? 'pi' : null;
   const el = openSheet(`
-    <div class="sheet-head"><h2>${isMal ? 'Pickelmal' : active ? 'Pickel' : 'Pickelmal'}</h2><button class="linkbtn" data-action="sheet-close">Fertig</button></div>
+    <div class="sheet-head"><h2>${isMal ? 'Pickelmal' : active ? (p.size === 'gross' ? 'Großer Pickel' : 'Pickel') : 'Pickelmal'}</h2><button class="linkbtn" data-action="sheet-close">Fertig</button></div>
     <p class="hint">${esc(ZONE_LABELS[p.zone] || '')} · ${esc(info)}</p>
+    ${sizes.length ? `<h3>Größe</h3>
+    <div class="seg size-seg">${sizes.map((it) => `<button class="${it.key === curSize ? 'on' : ''}" data-ps="${it.key}">${it.key === 'pg' ? 'Groß' : 'Normal'}</button>`).join('')}</div>` : ''}
     ${choices.length ? `<h3>Farbe</h3>
     <div class="type-list pick">${choices.map((it) => `<button class="type-row${it === cur ? ' on' : ''}" data-pt="${it.key}">${itemIcon(it, 32)}<div><strong>${esc(it.title)}</strong><div class="small">${esc(it.text)}</div></div></button>`).join('')}</div>` : ''}
     <p class="hint small">Verschieben: auf der Karte gedrückt halten und ziehen.</p>
@@ -1159,6 +1164,15 @@ function openPimpleSheet(p, { date = state.date, onDone = null } = {}) {
     </div>`, { full: true });
   const done = () => { onDone?.(); };
   el.addEventListener('click', async (e) => {
+    const sz = e.target.closest('[data-ps]');
+    if (sz) {
+      p.size = sz.dataset.ps === 'pg' ? 'gross' : 'normal';
+      el.querySelectorAll('[data-ps]').forEach((b) => b.classList.toggle('on', b === sz));
+      if (active) el.querySelector('.sheet-head h2').textContent = p.size === 'gross' ? 'Großer Pickel' : 'Pickel';
+      await db.put('pimples', p);
+      done();
+      return;
+    }
     const c = e.target.closest('[data-pt]');
     if (c) {
       const it = MARK_ITEMS.find((x) => x.key === c.dataset.pt);
@@ -1382,59 +1396,106 @@ function infLine(label, x) {
   return `<div class="infl ${sig ? `sig ${x.verdict}` : ''}"><span>${esc(label)}</span><b>${txt}</b></div>
     <div class="reason">wahrscheinlich ${infSigned(x.lo)} bis ${infSigned(x.hi)}</div>`;
 }
+// 3.11.0: Abheilen – Tage-Text („1,5 Tage schneller“)
+function healDays(d) {
+  const v = Math.abs(d);
+  const n = v < 0.95 ? fmtNum(v, 1) : fmtNum(v, v < 9.95 ? 1 : 0);
+  return `${n} ${n === '1' || n === '1,0' ? 'Tag' : 'Tage'} ${d >= 0 ? 'schneller' : 'langsamer'}`;
+}
+function healLine(v) {
+  if (!v) return '';
+  const sig = v.verdict === 'schneller' || v.verdict === 'langsamer';
+  const txt = sig ? (v.days != null ? `etwa ${healDays(v.days)}` : v.verdict) : v.verdict === 'kaum' ? 'kein Einfluss erkennbar' : 'noch unklar';
+  const range = v.dLo != null ? `wahrscheinlich ${healDays(v.dLo)} bis ${healDays(v.dHi)}` : '';
+  return `<div class="infl ${sig ? `sig ${v.verdict === 'langsamer' ? 'mehr' : 'weniger'}` : ''}"><span>Bis abgeheilt</span><b>${txt}</b></div>${range ? `<div class="reason">${range}</div>` : ''}`;
+}
+
 async function influenceHtml(rep, photos, products) {
   const { influenceReport, MIN_INTERVALS } = await import('./influence.js');
+  const { healingReport } = await import('./healing.js');
   const kn = await import('./knowledge.js');
   const L = rep.lists;
   const suggestions = (await import('./analysis.js')).suggestionsForAnalysis(await db.getAll('suggestions'), state.settings);
   const inf = influenceReport({ sessions: L.sessions, days: L.days, photos, pimples: L.pimples, suggestions, products, maps: L.maps, settings: state.settings });
-  let h = `<section class="card"><div class="card-head"><div class="card-title">Was mit neuen Pickeln zusammenhängt</div>
-    <div class="card-sub">${inf.span ? `${inf.span} Tage` : ''}</div></div>`;
+  // Abheilen: mit allen Einträgen (auch Zinksalbe/Patches mit ihren Stellen)
+  const heal = healingReport({ pimples: L.pimples, sessions: await db.getAll('sessions'), products, maps: L.maps, days: L.days, suggestions });
+  const span = Math.max(inf.span || 0, heal.span || 0);
+  let h = `<section class="card"><div class="card-head"><div class="card-title">Was mit Pickeln zusammenhängt</div>
+    <div class="card-sub">${span ? `${span} Tage` : ''}</div></div>`;
   if (inf.status === 'wenig') {
-    h += `<p class="hint">Noch zu wenig Daten: ${inf.nIntervals} von ${MIN_INTERVALS} Zeiträumen zwischen zwei Fotoserien.</p>`;
+    h += `<p class="hint">Neue Pickel: noch zu wenig Daten – ${inf.nIntervals} von ${MIN_INTERVALS} Zeiträumen zwischen zwei Fotoserien.</p>`;
   }
   if (inf.pending) h += `<p class="hint small">${inf.pending} Fotoserie${inf.pending === 1 ? ' zählt' : 'n zählen'} erst, wenn die Vorschläge dort geprüft sind.</p>`;
+
+  // 3.11.0: je Produkt/Gewohnheit beide Fragen – weniger neue Pickel? schneller abgeheilt?
+  const items = new Map();
+  const get = (x) => {
+    if (!items.has(x.id)) items.set(x.id, { id: x.id, label: x.label, kind: x.kind, product: x.product || null });
+    const it = items.get(x.id);
+    if (x.kind === 'spot') it.kind = 'spot';
+    return it;
+  };
   if (inf.status !== 'wenig') {
-    const firstUseMap = kn.firstUse(L.sessions);
-    const lastDate = L.maps.map((m) => m.date).sort().at(-1);
-    // 3.9.10: oben nur Ergebnisse (Tendenz, belastbar, kein Einfluss), darunter alles noch Offene in einer Liste
-    const done = [], open = [];
-    const openKey = (kind, label) => `${kind === 'tag' ? 1 : 0}${label}`;
-    for (const r of inf.rows) {
-      const kind = r.kind === 'tag' ? 'tag' : 'pflege';
-      const win = kind === 'tag' ? INF_WIN.tag[r.id] : INF_WIN.pflege;
-      const label = r.kind === 'reinigung' ? `${r.label} statt nur Wasser` : r.label;
-      const wins = ['morgen', 'abend', 'later'].filter((w) => r[w]);
-      const sigW = wins.filter((w) => r[w].verdict === 'mehr' || r[w].verdict === 'weniger');
-      const allKaum = wins.every((w) => r[w].verdict === 'kaum');
-      const badge = r.status ? statusBadge(r.status) : `<span class="muted small">${allKaum ? 'kein Einfluss' : 'noch offen'}</span>`;
-      const main = sigW.map((w) => `<div class="infl-main ${r[w].verdict}">${infPct(r[w].rr)} neue Pickel ${esc(INF_SHORT[kind][w])}</div>`).join('');
-      const notes = [];
-      if (r.together) notes.push('fast immer zusammen benutzt – einzeln nicht trennbar');
-      const retinoid = r.product?.ingredients?.some((i) => activeGroup(i.name) === 'Retinoid');
-      const first = r.product && firstUseMap.get(r.product.id);
-      if (retinoid && first && lastDate && dayDiff(first, lastDate) <= 42 && sigW.some((w) => r[w].verdict === 'mehr')) {
-        notes.push(`Retinoid erst seit ${dayDiff(first, lastDate)} Tagen – in den ersten Wochen kann es erst schlechter werden`);
-      }
-      notes.push(`${r.kind === 'tag' ? 'an' : 'benutzt in'} ${r.nExp} Zeiträumen, ohne in ${r.nNot}`);
-      const row = `<details class="fold res-row"><summary><div class="res-main one"><span>${esc(label)}</span>${badge}</div>${main}</summary>
-        <div class="fold-body">${wins.map((w) => infLine(win[w], r[w])).join('')}<div class="reason">${notes.join(' · ')}</div></div></details>`;
-      if (r.status || allKaum) done.push(row);
-      else open.push({ key: openKey(r.kind, label), html: row });
-    }
-    // nicht auswertbare: ebenfalls „noch offen“, Grund beim Antippen
-    for (const x of inf.skipped) {
-      open.push({ key: openKey(x.kind, x.label), html: `<details class="fold res-row"><summary><div class="res-main one"><span>${esc(x.label)}</span><span class="muted small">noch offen</span></div></summary>
-        <div class="fold-body"><div class="reason">${esc(x.why)}</div></div></details>` });
-    }
-    open.sort((a, b) => a.key.localeCompare(b.key, 'de'));
-    h += done.join('') + open.map((o) => o.html).join('');
+    for (const r of inf.rows) get(r).inf = r;
+    for (const x of inf.skipped) get(x).infSkip = x;
   }
+  for (const r of heal.rows) get(r).heal = r;
+  for (const x of heal.skipped) get(x).healSkip = x;
+
+  const firstUseMap = kn.firstUse(L.sessions);
+  const lastDate = L.maps.map((m) => m.date).sort().at(-1);
+  const done = [], open = [];
+  const openKey = (kind, label) => `${kind === 'tag' ? 1 : 0}${label}`;
+  for (const it of items.values()) {
+    const r = it.inf, hr = it.heal;
+    const kind = it.kind === 'tag' ? 'tag' : 'pflege';
+    const win = kind === 'tag' ? INF_WIN.tag[it.id] : INF_WIN.pflege;
+    const wins = r ? ['morgen', 'abend', 'later'].filter((w) => r[w]) : [];
+    const sigW = wins.filter((w) => r[w].verdict === 'mehr' || r[w].verdict === 'weniger');
+    const healSig = hr && (hr.heal.verdict === 'schneller' || hr.heal.verdict === 'langsamer');
+    const st = [r?.status, hr?.status].filter(Boolean);
+    const best = st.includes('belastbar') ? 'belastbar' : st.length ? 'Tendenz' : null;
+    const evaluated = (r ? 1 : 0) + (hr ? 1 : 0);
+    const allKaum = evaluated > 0 && !sigW.length && !healSig
+      && (!r || wins.every((w) => r[w].verdict === 'kaum')) && (!hr || hr.heal.verdict === 'kaum');
+    const badge = best ? statusBadge(best) : `<span class="muted small">${allKaum ? 'kein Einfluss' : 'noch offen'}</span>`;
+    const main = sigW.map((w) => `<div class="infl-main ${r[w].verdict}">${r[w].verdict === 'weniger' ? 'weniger' : 'mehr'} neue Pickel ${esc(INF_SHORT[kind][w])}</div>`).join('')
+      + (healSig ? `<div class="infl-main ${hr.heal.verdict === 'schneller' ? 'weniger' : 'mehr'}">heilen ${hr.heal.days != null ? `etwa ${healDays(hr.heal.days)}` : hr.heal.verdict} ab</div>` : '');
+    // aufgeklappt: beide Fragen mit Bereich bzw. Grund
+    let body = '';
+    const neuTitle = it.kind === 'reinigung' ? 'Neue Pickel (statt nur Wasser)' : 'Neue Pickel';
+    if (it.kind !== 'spot') {
+      body += `<div class="sub-title">${neuTitle}</div>`;
+      if (r) body += wins.map((w) => infLine(win[w], r[w])).join('');
+      else body += `<div class="reason">${esc(it.infSkip?.why || (inf.status === 'wenig' ? 'noch zu wenig Daten' : 'noch nicht auswertbar'))}</div>`;
+    }
+    body += `<div class="sub-title">Abheilen</div>`;
+    body += hr ? healLine(hr.heal) : `<div class="reason">${esc(it.healSkip?.why || 'noch nicht benutzt, während Pickel abheilten')}</div>`;
+    const notes = [];
+    if (r?.together || hr?.together) notes.push('fast immer zusammen benutzt – einzeln nicht trennbar');
+    const retinoid = it.product?.ingredients?.some((i) => activeGroup(i.name) === 'Retinoid');
+    const first = it.product && firstUseMap.get(it.product.id);
+    if (retinoid && first && lastDate && dayDiff(first, lastDate) <= 42 && sigW.some((w) => r[w].verdict === 'mehr')) {
+      notes.push(`Retinoid erst seit ${dayDiff(first, lastDate)} Tagen – in den ersten Wochen kann es erst schlechter werden`);
+    }
+    if (r) notes.push(`neue Pickel: ${r.kind === 'tag' ? 'an' : 'benutzt in'} ${r.nExp} Zeiträumen, ohne in ${r.nNot}`);
+    if (hr) notes.push(`abheilen: ${hr.nExp} Pickel ${it.kind === 'spot' ? 'behandelt' : 'mit'}, ${hr.nNot} ${it.kind === 'spot' ? 'unbehandelt' : 'ohne'}`);
+    if (notes.length) body += `<div class="reason" style="margin-top:8px">${notes.join(' · ')}</div>`;
+    const row = `<details class="fold res-row"><summary><div class="res-main one"><span>${esc(it.label)}</span>${badge}</div>${main}</summary>
+      <div class="fold-body">${body}</div></details>`;
+    if (best || allKaum) done.push(row);
+    else open.push({ key: openKey(it.kind, it.label), html: row });
+  }
+  open.sort((a, b) => a.key.localeCompare(b.key, 'de'));
+  h += done.join('') + open.map((o) => o.html).join('');
+  if (!items.size && inf.status !== 'wenig') h += `<p class="hint">Noch keine Produkte eingetragen.</p>`;
   h += `<details class="fold"><summary class="small muted">So wird gerechnet</summary><div class="fold-body hint small">
-    Gezählt werden die neu markierten Pickel je Fotoserie, getrennt nach Tag (Morgen- bis Abendfoto) und Nacht. Morgenpflege, Rasur, Sport und Zucker zählen für den Tag, die Abendpflege für die Nacht. Alles wird gemeinsam betrachtet; ein allgemeiner Trend wird herausgerechnet. Serien mit offenen Vorschlägen zählen erst nach dem Prüfen, die erste geprüfte Serie ist der Ausgangsstand. Fehlende Einträge gelten als unbekannt, nicht als „nichts“. Auswertbar ist ein Produkt, wenn es morgens oder abends mindestens 3 Zeiträume mit und 3 ohne gibt.</div></details>`;
+    <b>Neue Pickel:</b> Gezählt werden die neu markierten Pickel je Fotoserie, getrennt nach Tag (Morgen- bis Abendfoto) und Nacht. Morgenpflege, Rasur, Sport und Zucker zählen für den Tag, die Abendpflege für die Nacht. Alles wird gemeinsam betrachtet; ein allgemeiner Trend wird herausgerechnet. Die erste geprüfte Serie ist der Ausgangsstand. Fehlende Einträge gelten als unbekannt, nicht als „nichts“. Auswertbar ist ein Produkt, wenn es morgens oder abends mindestens 3 Zeiträume mit und 3 ohne gibt.<br><br>
+    <b>Abheilen:</b> Jeder Pickel wird Tag für Tag verfolgt, bis er als abgeheilt markiert ist; noch nicht abgeheilte zählen bis zur letzten Fotoserie mit. Verglichen wird die Chance, an einem Tag abzuheilen, je nachdem, was am Tag davor oder am selben Tag benutzt wurde – Zinksalbe und Patches nur, wenn ihre Stelle auf dem Pickel liegt. Das Alter des Pickels wird berücksichtigt. Die Tage sind grob aus der mittleren Abheildauer umgerechnet. Gerechnet wird ab ${HEAL_TOTAL_TXT} abgeheilten Pickeln und je Produkt 3 Abheilungen mit und 3 ohne. Große Pickel heilen von sich aus langsamer – das wird über „Großer Pickel“ berücksichtigt (Pickel ohne Größenangabe zählen als unbekannt). Wird jeder große Pickel behandelt, fehlt bei den großen der Vergleich.</div></details>`;
   h += LEGEND + `</section>`;
   return h;
 }
+const HEAL_TOTAL_TXT = '8';
 
 function statusBadge(st) {
   return `<span class="status ${st === 'belastbar' ? 'firm' : 'trend'}">${st === 'belastbar' ? 'belastbar' : 'Tendenz'}</span>`;

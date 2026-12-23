@@ -4,7 +4,7 @@
 
 import * as db from './db.js';
 import { esc, uid, toast, fmtDay } from './util.js';
-import { MARK_ITEMS, itemFor, itemIcon, markerClass } from './types.js';
+import { MARK_ITEMS, itemFor, itemIcon, markerClass, markerScale } from './types.js';
 
 const R_PX = 9;        // Markierung ohne Zoom (Radius in Punkten); 3.7: wächst beim Zoomen mit der Karte mit
 const HIT_PX = 24;     // so nah muss man eine Markierung treffen
@@ -194,7 +194,7 @@ export async function openMapEditor(opts) {
     return list.map((p) => {
       const cls = markerClass(p);
       const dashed = p.kind === 'mal' || (p.healedDate && p.healedDate <= date);
-      return `<circle cx="${(x0 + p.u * w).toFixed(1)}" cy="${(y0 + p.v * w).toFixed(1)}" r="${r.toFixed(1)}" class="${cls}${dashed ? ' dashed' : ''}"/>`;
+      return `<circle cx="${(x0 + p.u * w).toFixed(1)}" cy="${(y0 + p.v * w).toFixed(1)}" r="${(r * markerScale(p)).toFixed(1)}" class="${cls}${dashed ? ' dashed' : ''}"/>`;
     }).join('');
   }
   const rMap = () => R_PX / Math.max(1, zp.baseW); // Radius als Anteil der Kartenbreite (bei Zoom 1)
@@ -233,7 +233,7 @@ export async function openMapEditor(opts) {
     const rL = rMap() * W;
     lpSvg.setAttribute('viewBox', `0 0 ${W} ${W}`);
     lpSvg.innerHTML = circles(items.filter((p) => p.id !== hideId), 0, 0, W, rL) + sugCircles(0, 0, W, rL)
-      + `<circle cx="${(u * W).toFixed(1)}" cy="${(v * W).toFixed(1)}" r="${rL.toFixed(1)}" class="${markerClass(item)}${item.kind === 'mal' ? ' dashed' : ''} drag"/>`;
+      + `<circle cx="${(u * W).toFixed(1)}" cy="${(v * W).toFixed(1)}" r="${(rL * markerScale(item)).toFixed(1)}" class="${markerClass(item)}${item.kind === 'mal' ? ' dashed' : ''} drag"/>`;
     let lx = x - LOUPE / 2, ly = y - LOUPE - 46;
     if (ly < 60) ly = y + 46;
     lx = Math.max(6, Math.min(window.innerWidth - LOUPE - 6, lx));
@@ -261,7 +261,7 @@ export async function openMapEditor(opts) {
     const base = { id: uid(), u: round4(u), v: round4(v), zone, firstDate: date, firstSlot: slot, frame: opts.frame || null, fadedDate: null, marks: {}, createdAt: Date.now() };
     const rec = it.kind === 'mal'
       ? { ...base, kind: 'mal', type: 'Pickelmal', markColor: it.markColor, markType: it.markColor, healedDate: date }
-      : { ...base, kind: 'pickel', type: null, healedDate: null, markType: null };
+      : { ...base, kind: 'pickel', type: null, size: it.size || 'normal', healedDate: null, markType: null };
     await db.put('pimples', rec);
     toast(`${it.short} markiert`);
     await reload();
@@ -452,7 +452,7 @@ export function openSpotPicker(opts) {
 
   // Pickel/Male und Stellen zeichnen (x0, y0, w: Lage und Größe der Karte; r: Kreisradius)
   function shapes(x0, y0, w, r) {
-    const pim = items.map((p) => `<circle cx="${(x0 + p.u * w).toFixed(1)}" cy="${(y0 + p.v * w).toFixed(1)}" r="${r.toFixed(1)}" class="${markerClass(p)}${p.kind === 'mal' || p.healedDate ? ' dashed' : ''}"/>`).join('');
+    const pim = items.map((p) => `<circle cx="${(x0 + p.u * w).toFixed(1)}" cy="${(y0 + p.v * w).toFixed(1)}" r="${(r * markerScale(p)).toFixed(1)}" class="${markerClass(p)}${p.kind === 'mal' || p.healedDate ? ' dashed' : ''}"/>`).join('');
     const one = (x, extra = '') => {
       const cx = x0 + x.u * w, cy = y0 + x.v * w, a = r * 1.25;
       return patch
