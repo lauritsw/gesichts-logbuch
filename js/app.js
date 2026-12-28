@@ -1103,7 +1103,7 @@ actions['map-edit'] = async (el) => {
     zoneAt: an.zoneAt, pimplesAt: an.pimplesAt, loadPimples: an.loadPimples,
     loadSuggestions: async () => (state.settings.detect === false ? [] : (await import('./suggest.js')).openSuggestions(sidv)),
     onSuggestion: (x, refresh) => openSuggestionReview(sidv, { startId: x.id, onDone: refresh }),
-    onEdit: (p, refresh) => openPimpleSheet(p, { date: map.date, onDone: refresh }),
+    onEdit: (p, refresh) => openPimpleSheet(p, { date: map.date, slot: map.slot, onDone: refresh }),
     beforeNewPimple: (u, v) => askReflare(u, v, map.date),
     onInfo: (item) => openTypeInfo(item),
     onClose: () => { URL.revokeObjectURL(url); render(); },
@@ -1119,23 +1119,37 @@ function openTypeInfo(item) {
     <div class="type-list">${list.map((it, i) => `<div class="type-row${item && i === 0 ? ' on' : ''}">${itemIcon(it, 36)}<div><strong>${esc(it.title)}</strong><div class="small">${esc(it.text)}</div></div></div>`).join('')}</div>`, { full: true });
 }
 
-function openPimpleSheet(p, { date = state.date, onDone = null } = {}) {
+async function openPimpleSheet(p, { date = state.date, slot = state.slot, onDone = null } = {}) {
   const d = date;
   const isMal = p.kind === 'mal';
   const active = !p.healedDate || p.healedDate > d;
+  // 3.12.0: letzte Fotoserie vor dieser – nach einer Lücke „seit dem letzten Foto“ statt „heute“
+  const bk = (dt, sl) => `${dt}${sl === 'abend' ? 1 : 0}`;
+  const prev = (await (await import('./analysis.js')).allMaps())
+    .filter((m) => bk(m.date, m.slot) < bk(d, slot)).sort((a, b) => bk(a.date, a.slot).localeCompare(bk(b.date, b.slot))).at(-1);
+  const since = (dt) => !!prev && dayDiff(prev.date, d) >= 2 && dt <= prev.date; // mind. ein ganzer Tag ohne Fotos dazwischen
+  let when = 'heute';
+  const between = (a, b) => `zwischen ${fmtDayShort(a)} und ${fmtDayShort(b)}`;
   let info;
   if (active) {
     const n = dayDiff(p.firstDate, d);
     info = n === 0 ? `Heute markiert (${SLOT_LABEL[p.firstSlot] || ''})` : `Seit ${n} Tag${n === 1 ? '' : 'en'} (seit ${fmtDayShort(p.firstDate)})`;
+  } else if (p.healedFrom) {
+    info = `Abgeheilt ${between(p.healedFrom, p.healedDate)}`;
+    if (p.fadedDate) info += p.fadedDate === p.healedDate ? ' · ohne Mal' : ` · Mal verschwunden ${p.fadedFrom ? between(p.fadedFrom, p.fadedDate) : `am ${fmtDayShort(p.fadedDate)}`}`;
   } else {
     const n = dayDiff(p.firstDate, p.healedDate);
     info = `Abgeheilt am ${fmtDayShort(p.healedDate)} nach ${n} Tag${n === 1 ? '' : 'en'}`;
-    if (p.fadedDate) info += p.fadedDate === p.healedDate ? ' · ohne Mal' : ` · Mal verschwunden am ${fmtDayShort(p.fadedDate)}`;
+    if (p.fadedDate) info += p.fadedDate === p.healedDate ? ' · ohne Mal' : ` · Mal verschwunden ${p.fadedFrom ? between(p.fadedFrom, p.fadedDate) : `am ${fmtDayShort(p.fadedDate)}`}`;
   }
   if (isMal) {
     const n = dayDiff(p.firstDate, d);
-    info = `Selbst markiert ${n === 0 ? 'heute' : `vor ${n} Tag${n === 1 ? '' : 'en'}`}${p.fadedDate ? ` · Mal verschwunden am ${fmtDayShort(p.fadedDate)}` : ''}`;
+    info = `Selbst markiert ${n === 0 ? 'heute' : `vor ${n} Tag${n === 1 ? '' : 'en'}`}${p.fadedDate ? ` · Mal verschwunden ${p.fadedFrom ? between(p.fadedFrom, p.fadedDate) : `am ${fmtDayShort(p.fadedDate)}`}` : ''}`;
   }
+  // Wann? – nur wenn vor dieser Serie mind. ein ganzer Tag ohne Fotos lag und es damals schon da war
+  const offer = active ? since(p.firstDate) : !p.fadedDate && since(p.healedDate || p.firstDate);
+  if (offer) when = 'seit';
+  const whenTxt = () => (when === 'seit' ? `seit ${fmtDayShort(prev.date)}` : fmtDay(d));
   // 3.9.13: Farbe wählbar bei selbst markierten Malen und bei abgeheilten Pickeln mit Mal
   const healedMark = !isMal && !active && !(p.fadedDate && p.fadedDate === p.healedDate);
   const choices = isMal || healedMark ? MARK_ITEMS.filter((x) => x.kind === 'mal') : [];
@@ -1148,22 +1162,32 @@ function openPimpleSheet(p, { date = state.date, onDone = null } = {}) {
     <p class="hint">${esc(ZONE_LABELS[p.zone] || '')} · ${esc(info)}</p>
     ${sizes.length ? `<h3>Größe</h3>
     <div class="seg size-seg">${sizes.map((it) => `<button class="${it.key === curSize ? 'on' : ''}" data-ps="${it.key}">${it.key === 'pg' ? 'Groß' : 'Normal'}</button>`).join('')}</div>` : ''}
+    ${offer ? `<h3>Wann?</h3>
+    <div class="seg when-seg"><button class="on" data-when="seit">Seit dem letzten Foto (${esc(fmtDayShort(prev.date))})</button><button data-when="heute">Heute</button></div>
+    <p class="hint small">Mindestens ein Tag ohne Fotos – der genaue Tag zählt dann nicht für die Dauer.</p>` : ''}
     ${choices.length ? `<h3>Farbe</h3>
     <div class="type-list pick">${choices.map((it) => `<button class="type-row${it === cur ? ' on' : ''}" data-pt="${it.key}">${itemIcon(it, 32)}<div><strong>${esc(it.title)}</strong><div class="small">${esc(it.text)}</div></div></button>`).join('')}</div>` : ''}
     <p class="hint small">Verschieben: auf der Karte gedrückt halten und ziehen.</p>
     <div class="stack" style="margin-top:12px">
       ${isMal
-        ? (!p.fadedDate ? `<button class="btn primary block" data-pp="faded">Mal ist verschwunden (${esc(fmtDay(d))})</button>` : `<button class="btn block" data-pp="unfade">Doch noch sichtbar</button>`)
+        ? (!p.fadedDate ? `<button class="btn primary block" data-pp="faded" data-base="Mal ist verschwunden">Mal ist verschwunden (${esc(whenTxt())})</button>` : `<button class="btn block" data-pp="unfade">Doch noch sichtbar</button>`)
           + `<button class="btn block" data-pp="topickel">Doch noch ein Pickel</button>`
         : active
-          ? `<button class="btn primary block" data-pp="healed">Abgeheilt, Pickelmal bleibt (${esc(fmtDay(d))})</button>`
-            + `<button class="btn block" data-pp="healednomark">Abgeheilt ohne Mal (${esc(fmtDay(d))})</button>`
-          : (!p.fadedDate ? `<button class="btn primary block" data-pp="faded">Mal ist verschwunden (${esc(fmtDay(d))})</button>` : `<button class="btn block" data-pp="unfade">Doch noch sichtbar</button>`)
+          ? `<button class="btn primary block" data-pp="healed" data-base="Abgeheilt, Pickelmal bleibt">Abgeheilt, Pickelmal bleibt (${esc(whenTxt())})</button>`
+            + `<button class="btn block" data-pp="healednomark" data-base="Abgeheilt ohne Mal">Abgeheilt ohne Mal (${esc(whenTxt())})</button>`
+          : (!p.fadedDate ? `<button class="btn primary block" data-pp="faded" data-base="Mal ist verschwunden">Mal ist verschwunden (${esc(whenTxt())})</button>` : `<button class="btn block" data-pp="unfade">Doch noch sichtbar</button>`)
             + `<button class="btn block" data-pp="unheal">Doch noch nicht abgeheilt</button>`}
       <button class="btn ghost block" data-pp="delete" style="color:var(--warm)">Löschen</button>
     </div>`, { full: true });
   const done = () => { onDone?.(); };
   el.addEventListener('click', async (e) => {
+    const wb = e.target.closest('[data-when]');
+    if (wb) {
+      when = wb.dataset.when;
+      el.querySelectorAll('[data-when]').forEach((b) => b.classList.toggle('on', b === wb));
+      el.querySelectorAll('[data-base]').forEach((x) => { x.textContent = `${x.dataset.base} (${whenTxt()})`; });
+      return;
+    }
     const sz = e.target.closest('[data-ps]');
     if (sz) {
       p.size = sz.dataset.ps === 'pg' ? 'gross' : 'normal';
@@ -1207,12 +1231,13 @@ function openPimpleSheet(p, { date = state.date, onDone = null } = {}) {
       render();
       return;
     }
-    if (act === 'healed') { p.healedDate = d < p.firstDate ? p.firstDate : d; p.marks = {}; p.markType = null; p.fadedDate = null; }
+    const from = when === 'seit' && offer ? prev.date : null; // 3.12.0: letzter Tag, an dem es noch da war
+    if (act === 'healed') { p.healedDate = d < p.firstDate ? p.firstDate : d; p.marks = {}; p.markType = null; p.fadedDate = null; delete p.fadedFrom; if (from) p.healedFrom = from; else delete p.healedFrom; }
     // 3.9.9: ohne bleibendes Mal – sonst bliebe jede abgeheilte Stelle als Pickelmal stehen, bis man sie wegtippt
-    if (act === 'healednomark') { p.healedDate = d < p.firstDate ? p.firstDate : d; p.marks = {}; p.markType = 'kein Mal'; p.fadedDate = p.healedDate; }
+    if (act === 'healednomark') { p.healedDate = d < p.firstDate ? p.firstDate : d; p.marks = {}; p.markType = 'kein Mal'; p.fadedDate = p.healedDate; if (from) { p.healedFrom = from; p.fadedFrom = from; } else { delete p.healedFrom; delete p.fadedFrom; } }
     if (act === 'unheal') (await import('./analysis.js')).unheal(p);
-    if (act === 'faded') p.fadedDate = d;
-    if (act === 'unfade') p.fadedDate = null;
+    if (act === 'faded') { p.fadedDate = d; if (from) p.fadedFrom = from; else delete p.fadedFrom; }
+    if (act === 'unfade') { p.fadedDate = null; delete p.fadedFrom; }
     if (act === 'delete') {
       if (!(await confirmDialog('Diesen Eintrag löschen?', { ok: 'Löschen', danger: true }))) return;
       await db.del('pimples', p.id);

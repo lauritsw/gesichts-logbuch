@@ -18,6 +18,7 @@ import { activeGroup } from './inci.js';
 import { reviewStart } from './influence.js';
 import { loadSettings } from './settings.js';
 import { isSpotProduct } from './types.js';
+import { healExact, fadeExact, onsetKnown } from './healing.js';
 
 // 3.10.0: Zinksalbe und Pickel-Patches kommen nur auf einzelne, schon vorhandene Pickel. Fürs ganze
 // Gesicht (Einflüsse, „Davor“, neue Produkte, Reizquellen) zählen sie daher nicht.
@@ -580,7 +581,7 @@ export function healedNear(pimples, u, v, date) {
 }
 // „Doch nicht abgeheilt“: alles, was beim Abheilen gesetzt wurde, zurücknehmen
 export function unheal(p) {
-  p.healedDate = null; p.marks = {}; p.markType = null; p.fadedDate = null; delete p.markColor;
+  p.healedDate = null; p.marks = {}; p.markType = null; p.fadedDate = null; delete p.markColor; delete p.healedFrom; delete p.fadedFrom;
   return p;
 }
 
@@ -984,10 +985,12 @@ export async function computeReport() {
   const startB = reviewStart(pimples, suggestions);
   const atStart = (p) => startB != null && p.firstDate && (dayNumOfDate(p.firstDate) * 2 + (p.firstSlot === 'abend' ? 1 : 0)) <= startB;
   const fresh = live.filter((p) => !atStart(p));
-  const healed = fresh.filter((p) => p.healedDate);
+  // 3.12.0: nur Dauern mit bekanntem Beginn und Ende – nicht nach Lücken ohne Fotoserie
+  const known = onsetKnown(maps);
+  const healed = fresh.filter((p) => p.healedDate && healExact(p) && known(p));
   const heal = healed.map((p) => dayDiff(p.firstDate, p.healedDate));
   // 3.9.6: „Mal ist verschwunden“ am Tag des Abheilens = kein Mal geblieben
-  const faded = live.filter((p) => p.healedDate && p.fadedDate && p.fadedDate > p.healedDate); // Verblassen ist auch beim Ausgangsstand messbar
+  const faded = live.filter((p) => p.healedDate && p.fadedDate && p.fadedDate > p.healedDate && healExact(p) && fadeExact(p)); // Verblassen ist auch beim Ausgangsstand messbar
   const fade = faded.map((p) => dayDiff(p.healedDate, p.fadedDate));
   const today = todayStr();
   const lastWeek = fresh.filter((p) => dayDiff(p.firstDate, today) < 7).length;

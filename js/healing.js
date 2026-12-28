@@ -13,6 +13,8 @@
 // – Pickel des Ausgangsstands (erste geprüfte Serie) zählen nicht: ihr Beginn ist unbekannt.
 // – Größe (3.11.0): „Großer Pickel“ geht als eigene Einflussgröße ein (ohne Angabe: eigenes Kennzeichen),
 //   damit ein Mittel, das vor allem auf große Pickel kommt, nicht langsamer wirkt, als es ist.
+// – Lücken (3.12.0): Pickel, die nach mehr als 2 Tagen ohne Fotoserie zuerst markiert wurden, zählen nicht (Beginn
+//   unbekannt); „abgeheilt seit dem letzten Foto“ nach einer Lücke zählt bis zum letzten Tag mit Pickel.
 // Grenzen: Ohne Größenangabe bzw. wenn alle großen Pickel behandelt werden, bleibt diese Verzerrung.
 // Produkte, die jeden Tag benutzt werden, lassen sich nicht vergleichen.
 
@@ -26,6 +28,26 @@ export const HEAL_MIN_TOTAL = 8;  // mindestens 8 abgeheilte Pickel insgesamt
 const SPOT_R = 0.03;              // Stelle ohne Zuordnung zählt für Pickel in diesem Abstand (Kartenbreite)
 const AGE_BINS = [2, 4, 7, 11, Infinity]; // Alter in Tagen: 1–2, 3–4, 5–7, 8–11, ab 12
 const isPimple = (p) => p.kind !== 'mal';
+
+// 3.12.0: Lücken ohne Fotoserie. „Abgeheilt“/„Mal verschwunden“ mit Datum „seit dem letzten Foto“ speichert
+// den letzten Tag, an dem es noch da war (healedFrom/fadedFrom). Liegt mehr als EXACT_DAYS dazwischen, ist der
+// Tag unbekannt: Dauer zählt nicht, beim Abheilen gilt der Pickel ab healedFrom als nicht mehr beobachtet.
+export const EXACT_DAYS = 2;
+export const MAX_GAP_BLOCKS = 4; // > 2 Tage ohne Fotoserie vor dem ersten Markieren → Beginn unbekannt
+const dd = (a, b) => dayNum(b) - dayNum(a);
+export const healExact = (p) => !p.healedFrom || !p.healedDate || dd(p.healedFrom, p.healedDate) <= EXACT_DAYS;
+export const fadeExact = (p) => !p.fadedFrom || !p.fadedDate || dd(p.fadedFrom, p.fadedDate) <= EXACT_DAYS;
+// Beginn bekannt, wenn höchstens 2 Tage vor der Serie, in der der Pickel zuerst markiert wurde, schon eine
+// Fotoserie war (sonst ist er irgendwann in der Lücke entstanden – wie beim Ausgangsstand)
+export function onsetKnown(maps) {
+  const blocks = [...new Set(maps.map((m) => blockOf(m.date, m.slot)))].sort((a, b) => a - b);
+  return (p) => {
+    const b = blockOf(p.firstDate, p.firstSlot || 'morgen');
+    let prev = null;
+    for (const x of blocks) { if (x < b) prev = x; else break; }
+    return prev != null && b - prev <= MAX_GAP_BLOCKS;
+  };
+}
 
 function corr(a, b) {
   const n = a.length; let ma = 0, mb = 0;
@@ -70,12 +92,14 @@ export function healingReport({ pimples, sessions, products, maps, days = [], su
   const rows = [];
   const healedT = [];
   let first = null;
+  const known = onsetKnown(maps);
   const eligible = pimples.filter((p) => !p.deleted && isPimple(p) && p.firstDate
-    && (start == null || blockOf(p.firstDate, p.firstSlot || 'morgen') > start));
+    && (start == null || blockOf(p.firstDate, p.firstSlot || 'morgen') > start) && known(p));
   for (const p of eligible) {
     const f0 = dayNum(p.firstDate);
-    const healed = !!p.healedDate;
-    const T = healed ? dayNum(p.healedDate) - f0 : L - f0;
+    // abgeheilt irgendwann in einer Lücke → bis zum letzten Tag, an dem er noch da war (ohne Abheilen)
+    const healed = !!p.healedDate && healExact(p);
+    const T = healed ? dayNum(p.healedDate) - f0 : p.healedDate ? dayNum(p.healedFrom) - f0 : L - f0;
     if (T <= 0) continue; // am selben Tag markiert und abgeheilt bzw. erst heute markiert
     out.nPimples++;
     if (healed) { out.nHealed++; healedT.push(T); }
