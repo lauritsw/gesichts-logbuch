@@ -3,7 +3,7 @@
 // Auslöser von Kontaktallergien (Duftstoffe, bestimmte Konservierer) markieren.
 
 // Erhöhen, wenn sich die Erkennung ändert → gespeicherte Produkte werden neu eingeordnet
-export const INCI_VERSION = 4; // 3.9.1: Säuren in kleiner Menge (minor); 3.9.12: auch Azelainsäure
+export const INCI_VERSION = 5; // 3.9.1: Säuren in kleiner Menge (minor); 3.9.12: auch Azelainsäure; 3.12.1: Zinkoxid nach Produktart, Glycerin u. a.
 
 export const TAG_LABELS = {
   wirkstoff: 'Wirkstoff',
@@ -109,7 +109,15 @@ const CANON = {
   'Hyaluronic Acid': ['hyaluronsaure', 'hyaluronsaeure'],
   'Urea': ['harnstoff'],
   'Melaleuca Alternifolia Leaf Oil': ['teatreeoil', 'teebaumol', 'melaleucaalternifoliateatreeleafoil'],
-  'Zinc Oxide': ['zinkoxid'],
+  'Zinc Oxide': ['zinkoxid', 'zincoxidenano', 'zincoxide', 'ci77947'],
+  'Glycerin': ['glycerol', 'glycerine', 'glyzerin', 'glycerinum'],
+  'Sodium PCA': ['natriumpca'],
+  'Squalane': ['squalan'],
+  'Cholesterol': ['cholesterin'],
+  'Phytosphingosine': ['phytosphingosin'],
+  'Aloe Barbadensis Leaf Extract': ['aloebarbadensisleafjuice', 'aloebarbadensisleafjuicepowder', 'aloebarbadensis', 'aloevera', 'aloeverajuice', 'aloebarbadensisgel', 'aloebarbadensisleafwater'],
+  'Glycyrrhetinic Acid': ['18betaglycyrrhetinicacid', 'glycyrrhetinsaure', 'enoxolone'],
+  'Dipotassium Glycyrrhizate': ['dikaliumglycyrrhizinat'],
   'Titanium Dioxide': ['titandioxid'],
   'Limonene': ['dlimonene'],
 };
@@ -177,8 +185,17 @@ const ACTIVES = {
   'Hyaluronic Acid': 'Hyaluron',
   'Urea': 'Urea',
   'Melaleuca Alternifolia Leaf Oil': 'Teebaumöl',
-  'Zinc Oxide': 'UV-Filter (mineralisch)',
+  // 3.12.1: Zinkoxid ist nur in Sonnenschutz ein UV-Filter, sonst (z. B. Zinksalbe) Zink – siehe uvContext
+  'Zinc Oxide': 'Zink',
   'Titanium Dioxide': 'UV-Filter (mineralisch)',
+  'Glycerin': 'Feuchthaltemittel',
+  'Sodium PCA': 'Feuchthaltemittel',
+  'Squalane': 'Hautlipid',
+  'Cholesterol': 'Hautlipid',
+  'Phytosphingosine': 'Hautlipid',
+  'Aloe Barbadensis Leaf Extract': 'Aloe',
+  'Glycyrrhetinic Acid': 'Süßholz',
+  'Dipotassium Glycyrrhizate': 'Süßholz',
 };
 for (const n of ['Diethylamino Hydroxybenzoyl Hexyl Benzoate', 'Ethylhexyl Triazone', 'Bis-Ethylhexyloxyphenol Methoxyphenyl Triazine',
   'Methylene Bis-Benzotriazolyl Tetramethylbutylphenol', 'Phenylbenzimidazole Sulfonic Acid', 'Disodium Phenyl Dibenzimidazole Tetrasulfonate',
@@ -338,7 +355,8 @@ export function markMinorAcids(list, concentrations = {}) {
   return list;
 }
 
-export function parseIngredients(text, concentrations = {}) {
+// ctx: { type, name } des Produkts – entscheidet, ob Zinkoxid/Titandioxid UV-Filter sind
+export function parseIngredients(text, concentrations = {}, ctx = {}) {
   const seen = new Set();
   const list = [];
   for (const part of splitIngredients(text)) {
@@ -347,5 +365,22 @@ export function parseIngredients(text, concentrations = {}) {
     seen.add(ing.key);
     list.push(ing);
   }
+  uvContext(list, ctx);
   return markMinorAcids(list, concentrations);
+}
+
+// 3.12.1: Zinkoxid und Titandioxid sind nur in Sonnenschutz UV-Filter. In einer Zinksalbe oder Creme ist
+// Zinkoxid der Wirkstoff (Zink), Titandioxid meist nur weißes Farbpigment (kein Wirkstoff).
+// Sonnenschutz = Produktart „Sonnenschutz“, chemischer UV-Filter in der Liste oder LSF/SPF im Namen.
+const SUN_NAME = /(^|[^a-z])(spf|lsf|uv|sun|sonne|sonnen\w*|sunscreen)([^a-z]|$)/i;
+function uvContext(list, ctx = {}) {
+  const sun = ctx.type !== 'Zinksalbe' && (ctx.type === 'Sonnenschutz'
+    || list.some((i) => i.group === 'UV-Filter (chemisch)') || SUN_NAME.test(String(ctx.name || '')));
+  for (const ing of list) {
+    if (ing.name === 'Zinc Oxide') ing.group = sun ? 'UV-Filter (mineralisch)' : 'Zink';
+    else if (ing.name === 'Titanium Dioxide') {
+      if (sun) { ing.group = 'UV-Filter (mineralisch)'; if (!ing.tags.includes('wirkstoff')) ing.tags.push('wirkstoff'); }
+      else { ing.group = null; ing.tags = ing.tags.filter((t) => t !== 'wirkstoff'); }
+    }
+  }
 }

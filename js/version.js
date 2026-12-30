@@ -1,5 +1,5 @@
 // Bei jedem Update zusammen mit VERSION in sw.js erhöhen.
-export const APP_VERSION = '3.12.0';
+export const APP_VERSION = '3.12.1';
 
 // Neuerungen je Version – nach einem Update einmal angezeigt (neueste zuerst eintragen).
 // 3.9.12 (Wunsch Laurits): nur neue Funktionen, ganz knapp, ohne Anrede. Fehlerbehebungen nicht eintragen –

@@ -1,6 +1,6 @@
 {
   "hinweis": "Gemeinsame Produktliste der App Skincare. Neue Einträge: in der App „Für gemeinsame Liste kopieren“ und an Claude schicken.",
-  "stand": "2026-12-06",
+  "stand": "2026-12-30",
   "produkte": [
     {
       "name": "Zero Feel SPF 50",
@@ -72,6 +72,66 @@
       "art": "Sonstiges",
       "inhaltsstoffe": "Aqua (Water), Propylene Glycol, Pentylene Glycol, Bifida Ferment Lysate, Saccharomyces/Xylinum/Black Tea Ferment, Inulin, Fructooligosaccharides, Beta Vulgaris (Beet) Root Extract, Maltodextrin, Lactobacillus Ferment, Fructose, Glycerin, Butylene Glycol, Hydroxyphenyl Propamidobenzoic Acid, Ascorbyl Palmitate, Avena Sativa (Oat) Leaf Extract, Saccharomyces Ferment Lysate Filtrate, Cellulose, Cellulose Gum, Citric Acid, Sodium Benzoate, Potassium Sorbate, Phenoxyethanol, Acetic Acid, Xanthan Gum, Lactic Acid, Potassium Lactate, Sodium Hydroxide",
       "quelle": "Packung (Laurits), abgeglichen mit skinsort.com"
+    },
+    {
+      "name": "SooZinc",
+      "marke": "Niche Beauty Lab",
+      "barcode": "8436585437542",
+      "art": "Zinksalbe",
+      "inhaltsstoffe": "Aqua/Water, Zinc Oxide, Glycerin, Dicaprylyl Carbonate, Dibutyl Adipate, Isododecane, Caprylyl Methicone, Dimethicone, Propylheptyl Caprylate, Hydrogenated Soybean Oil, Microcrystalline Wax, Coco-Caprylate/Caprate, Magnesium Sulfate, Polyglyceryl-4 Isostearate, Cetyl PEG/PPG-10/1 Dimethicone, Hexyl Laurate, Hydrogenated Castor Oil, Ectoin, Allantoin, PEG-30 Dipolyhydroxystearate, Madecassoside, Centella Asiatica Callus Conditioned Media, Beta-Glucan, Ascorbic Acid Polypeptide, Palmitoyl Tripeptide-1, Palmitoyl Tetrapeptide-7, Palmitoyl Hexapeptide-12, Palmitoyl Tripeptide-5, Palmitoyl Pentapeptide-4, Copper Tripeptide-1, Acetyl Dipeptide-1 Cetyl Ester, Acetyl Hexapeptide-8, Hexapeptide-9, Heptasodium Hexacarboxymethyl Dipeptide-12, Pentapeptide-3, Dipeptide Diaminobutyroyl Benzylamide Diacetate, Nonapeptide-1, Tripeptide-1, Palmitoyl Tripeptide-8, Saccharide Hydrolysate, Ubiquinone, Butylene Glycol, Pentylene Glycol, Caprylyl Glycol, Tocopherol, Phosphatidylcholine, Disteardimonium Hectorite, Polyhydroxystearic Acid, Propylene Carbonate, Potassium Cetyl Phosphate, Hydroxyphenyl Propamidobenzoic Acid, Mannitol, Polyglyceryl-10 Laurate, Cetyl Alcohol, Dextran, Phosphoric Acid, Citric Acid, Sodium Phytate, Potassium Sorbate, Sodium Benzoate, Ethylhexylglycerin, Phenoxyethanol",
+      "konzentrationen": {
+        "Zinc Oxide": "10",
+        "Ectoin": "1",
+        "Allantoin": "1"
+      }
+    },
+    {
+      "name": "Pimple Patch",
+      "marke": "Garnier",
+      "barcode": "3600542636551",
+      "art": "Pickel-Patch",
+      "inhaltsstoffe": "Hydrogenated Poly(C6-20 Olefin), Cellulose Gum, Hydrogenated Styrene/Butadiene Copolymer, Paraffinum Liquidum/Mineral Oil, Pentaerythrityl Tetra-Di-t-Butyl Hydroxyhydrocinnamate"
+    },
+    {
+      "name": "Base Hydration Cream",
+      "marke": "Nø Cosmetics",
+      "barcode": "4260524942477",
+      "art": "Creme",
+      "inhaltsstoffe": "Aqua (Water), Vitis Vinifera (Grape) Seed Oil, Urea, Oleic/Linoleic/Linolenic Polyglycerides, Glycerin, Sodium Lactate, Betaine, Glyceryl Stearate, Cetearyl Alcohol, Sodium PCA, Hydrogenated Lecithin, Sodium Cetearyl Sulfate, Triacetin, Linoleic Acid, Linolenic Acid, Allantoin, Polyglyceryl-10 Stearate, Triethyl Citrate, Polyglyceryl-6 Behenate, Ceramide NP, Ceramide AP, Ceramide EOP, Phytosphingosine, Cholesterol, Behenic Acid, Sodium Levulinate, Microcrystalline Cellulose, Tocopherol, Helianthus Annuus (Sunflower) Seed Oil, Xanthan Gum, Phenoxyethanol, Ethylhexylglycerin, Lactic Acid, Potassium Sorbate, Citric Acid",
+      "konzentrationen": {
+        "Urea": "5"
+      }
+    },
+    {
+      "name": "AAll Clear",
+      "marke": "Geek & Gorgeous",
+      "barcode": "5999566331466",
+      "art": "Serum",
+      "inhaltsstoffe": "Water, Azelaic Acid, Propanediol, Glycereth-26, Glycerin, Glycyrrhetinic Acid, Glycosphingolipids, Glycolipids, Beta-Glucan, Epilobium Angustifolium Flower/Leaf/Stem Extract, Triethanolamine, Sodium Polyacryloyldimethyl Taurate, Glyceryl Acrylate/Acrylic Acid Copolymer, 1,2-Hexanediol, Caprylyl Glycol, Phenoxyethanol, Ethylhexylglycerin",
+      "konzentrationen": {
+        "Azelaic Acid": "15"
+      }
+    },
+    {
+      "name": "Liquid Refiner",
+      "marke": "Nø Cosmetics",
+      "barcode": "4260524941449",
+      "art": "Serum",
+      "inhaltsstoffe": "Aqua (Water), Propylene Glycol, Pentylene Glycol, Salicylic Acid, Succinic Acid, Sodium PCA, Resveratrol, Epigallocatechin Gallate, Phospholipids, Leuconostoc/Radish Root Ferment Filtrate, Superoxide Dismutase, Xanthan Gum, Phytic Acid, Sodium Hydroxide",
+      "konzentrationen": {
+        "Salicylic Acid": "2"
+      }
+    },
+    {
+      "name": "Balmtastic",
+      "marke": "Niche Beauty Lab",
+      "barcode": "8436585437535",
+      "art": "Creme",
+      "inhaltsstoffe": "Aqua/Water, Glycerin, Panthenol, Petrolatum, Butyrospermum Parkii Butter/Shea Butter, Neopentyl Glycol Diheptanoate, Caprylyl Methicone, Hydrogenated Castor Oil, Caprylic/Capric Triglyceride, Cetyl Alcohol, Glyceryl Stearate, Ethyl Macadamiate, Silica, Ectoin, Cetearyl Alcohol, Ceramide NG, Ceramide NP, Ceramide EOP, Ceramide AP, Ceramide AS, Ceramide NS, Madecassoside, Centella Asiatica Callus Conditioned Media, Cholesterol, Ubiquinone, Glycine Soja Oil/Soybean Oil, Tocopherol, Carbomer, Mannitol, Phosphatidylcholine, Hydrogenated Lecithin, Dipropylene Glycol, PEG-75 Stearate, Ceteth-20, Steareth-20, Potassium Cetyl Phosphate, Beta-Sitosterol, Squalene, Polyglyceryl-10 Laurate, Sucrose Distearate, Phosphoric Acid, Malic Acid, Citric Acid, Sodium Hydroxide, Sodium Phytate, Potassium Sorbate, Sodium Benzoate, Ethylhexylglycerin, Phenoxyethanol",
+      "konzentrationen": {
+        "Panthenol": "5",
+        "Ectoin": "5"
+      }
     }
   ]
 }

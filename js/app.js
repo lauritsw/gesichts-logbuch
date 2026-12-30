@@ -243,7 +243,7 @@ async function reparseProducts() {
   if ((await db.kvGet('inciVersion')) === INCI_VERSION) return;
   for (const p of await db.getAll('products')) {
     if (!p.ingredientsText) continue;
-    const list = parseIngredients(p.ingredientsText, p.concentrations || {});
+    const list = parseIngredients(p.ingredientsText, p.concentrations || {}, { type: p.type, name: p.name });
     await db.put('products', { ...p, ingredients: list.map(({ raw, name, key, tags, group, minor }) => ({ raw, name, key, tags, group, ...(minor ? { minor } : {}) })) });
   }
   await db.kvSet('inciVersion', INCI_VERSION);
@@ -1744,8 +1744,8 @@ actions['prod-open'] = async (el) => {
 actions.scan = () => openScanner();
 actions['prod-search'] = () => openSearchFor({});
 
-function ingredientPreview(text, conc) {
-  const list = parseIngredients(text, conc || {});
+function ingredientPreview(text, conc, ctx = {}) {
+  const list = parseIngredients(text, conc || {}, ctx);
   if (!list.length) return { html: '', list };
   const nW = list.filter((i) => i.tags.includes('wirkstoff'));
   const nD = list.filter((i) => i.tags.includes('duftstoff')).length;
@@ -1810,9 +1810,10 @@ function openProductEditor(prod, { notice = null } = {}) {
   const q = (s) => el.querySelector(s);
   const ta = q('textarea[name=ingredientsText]');
   const preview = q('.ing-preview');
-  const updatePreview = () => { preview.innerHTML = ingredientPreview(ta.value, p.concentrations).html; };
+  const updatePreview = () => { preview.innerHTML = ingredientPreview(ta.value, p.concentrations, { type: p.type, name: q('input[name=name]').value }).html; };
   updatePreview();
   ta.addEventListener('input', updatePreview);
+  q('input[name=name]').addEventListener('input', updatePreview);
 
   // 3.6: Entwurf sichern, damit nichts verloren geht, wenn iOS die App im Hintergrund neu lädt
   const fields = () => ({
@@ -1882,6 +1883,7 @@ function openProductEditor(prod, { notice = null } = {}) {
     if (t) {
       p.type = p.type === t.dataset.type ? '' : t.dataset.type;
       el.querySelectorAll('[data-type]').forEach((b) => b.classList.toggle('on', b.dataset.type === p.type));
+      updatePreview();
       draftSoon();
       return;
     }
@@ -1918,14 +1920,15 @@ function openProductEditor(prod, { notice = null } = {}) {
       if (dup && !(await confirmDialog(`„${dup.name}“ hat schon diesen Barcode. Trotzdem speichern?`, { ok: 'Speichern' }))) return;
     }
     const text = ta.value.trim();
-    const list0 = parseIngredients(text);
+    const ctx = { type: p.type, name };
+    const list0 = parseIngredients(text, {}, ctx);
     const conc = {};
     for (const i of list0) {
       if (!i.tags.includes('wirkstoff')) continue;
       const v = (p.concentrations[i.key] ?? i.conc ?? '').toString().trim();
       if (v) conc[i.key] = v;
     }
-    const list = parseIngredients(text, conc);
+    const list = parseIngredients(text, conc, ctx);
     const now = Date.now();
     const rec = {
       ...prod,
