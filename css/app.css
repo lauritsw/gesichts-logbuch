@@ -588,6 +588,7 @@ textarea.input { min-height: 140px; resize: vertical; line-height: 1.4; }
 .spot.drag { stroke: #e2392b; stroke-width: 2.6px; }
 .linkbtn.danger { color: var(--warm); }
 .spotpick .sp-foot { text-align: center; padding: 4px 12px 14px; min-height: 18px; }
+.spotpick .sp-foot .btn { margin-bottom: 6px; } /* 3.13.0: „Auf ganzem Gesicht verteilt“ */
 .spotpick .me-tip { padding-bottom: 6px; }
 .prod-row .star { flex: none; color: var(--gold); }
 .prod-row.on .star { color: inherit; }

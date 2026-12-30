@@ -415,7 +415,9 @@ function round4(x) { return Math.round(x * 10000) / 10000; }
 // 3.10.0: Stellen für Zinksalbe / Pickel-Patch antippen
 // ---------------------------------------------------------------------------
 // opts: { title, sub, mapUrl, kind: 'Zinksalbe'|'Pickel-Patch', items (Pickel/Male zur Orientierung),
-//         spots [{u, v, pid}], canRemove, onSave(spots), onRemove(), onClose }
+//         spots [{u, v, pid}], whole, canRemove, onSave(spots, { whole }), onRemove(), onClose }
+// 3.13.0: Zinksalbe auch „Auf ganzem Gesicht verteilt“ (dünne Schicht überall) – dann keine Stellen.
+// Der Knopf speichert sofort; eine Stelle antippen schaltet wieder auf einzelne Stellen um.
 // Tippen = Stelle setzen (auf einem Pickel: genau auf ihn), erneut tippen = entfernen; zwei Finger = zoomen.
 // Gedrückt halten = Lupe; mit dem Finger genau hinschieben, loslassen = Stelle setzen (auf einer Stelle:
 // sie verschieben).
@@ -435,7 +437,7 @@ export function openSpotPicker(opts) {
       <div class="me-zoomhint">Mit zwei Fingern zoomen</div>
     </div>
     <div class="me-tip"><span data-sp-count></span>${opts.sub ? ` · ${esc(opts.sub)}` : ''}<br>Tippen = Stelle setzen · noch einmal tippen = entfernen · gedrückt halten = Lupe</div>
-    ${opts.canRemove ? '<div class="sp-foot"><button class="linkbtn danger" data-sp="remove">Heute nicht benutzt</button></div>' : '<div class="sp-foot"></div>'}
+    <div class="sp-foot">${patch ? '' : '<button class="btn block" data-sp="whole"></button>'}${opts.canRemove ? '<button class="linkbtn danger" data-sp="remove">Heute nicht benutzt</button>' : ''}</div>
     <div class="me-loupe" hidden><div class="lp-inner"><img src="${opts.mapUrl}" alt="" draggable="false"><svg preserveAspectRatio="none"></svg></div><div class="lp-cross"></div></div>`;
   document.body.appendChild(root);
   document.body.classList.add('no-scroll');
@@ -445,6 +447,7 @@ export function openSpotPicker(opts) {
   const lpImg = lpInner.querySelector('img'), lpSvg = lpInner.querySelector('svg');
   let hold = null; // { idx (verschobene Stelle oder -1), u, v } während Lupe
   const spots = (opts.spots || []).map((x) => ({ ...x }));
+  let whole = !patch && !!opts.whole && !spots.length;
   const items = opts.items || [];
   const zp = makeZoomPan(view, content, { onChange: () => draw() });
   const layout = () => { const side = Math.min(view.clientWidth, view.clientHeight); zp.setBase(side, side); zp.apply(); };
@@ -466,7 +469,10 @@ export function openSpotPicker(opts) {
     const vr = view.getBoundingClientRect(), cr = content.getBoundingClientRect();
     const w = cr.width || 1;
     svg.innerHTML = shapes(cr.left - vr.left, cr.top - vr.top, w, rMap() * w);
-    root.querySelector('[data-sp-count]').textContent = spots.length === 1 ? '1 Stelle' : `${spots.length} Stellen`;
+    if (whole && spots.length) whole = false;
+    root.querySelector('[data-sp-count]').textContent = whole ? 'Auf ganzem Gesicht verteilt' : spots.length === 1 ? '1 Stelle' : `${spots.length} Stellen`;
+    const wb = root.querySelector('[data-sp="whole"]');
+    if (wb) { wb.classList.toggle('primary', whole); wb.textContent = `${whole ? '✓ ' : ''}Auf ganzem Gesicht verteilt`; }
   }
   function uvAt(x, y) { const r = content.getBoundingClientRect(); return { u: (x - r.left) / r.width, v: (y - r.top) / r.height }; }
   // Lupe über dem Finger (wie im Pickel-Editor)
@@ -579,7 +585,8 @@ export function openSpotPicker(opts) {
     const b = e.target.closest('[data-sp]');
     if (!b) return;
     const a = b.dataset.sp;
-    if (a === 'save') await opts.onSave?.(spots.map((x) => ({ u: round4(x.u), v: round4(x.v), ...(x.pid ? { pid: x.pid } : {}) })));
+    if (a === 'save') await opts.onSave?.(whole ? [] : spots.map((x) => ({ u: round4(x.u), v: round4(x.v), ...(x.pid ? { pid: x.pid } : {}) })), { whole });
+    else if (a === 'whole') await opts.onSave?.([], { whole: true });
     else if (a === 'remove') await opts.onRemove?.();
     close();
   });

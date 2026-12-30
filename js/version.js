@@ -1,10 +1,14 @@
 // Bei jedem Update zusammen mit VERSION in sw.js erhöhen.
-export const APP_VERSION = '3.12.1';
+export const APP_VERSION = '3.13.0';
 
 // Neuerungen je Version – nach einem Update einmal angezeigt (neueste zuerst eintragen).
 // 3.9.12 (Wunsch Laurits): nur neue Funktionen, ganz knapp, ohne Anrede. Fehlerbehebungen nicht eintragen –
 // eine Version ohne Eintrag zeigt nach dem Update kein Fenster.
 export const CHANGES = [
+  {
+    v: '3.13.0',
+    items: ['Zinksalbe auch „Auf ganzem Gesicht verteilt“ eintragbar.'],
+  },
   {
     v: '3.12.0',
     items: ['Abgeheilt bzw. Mal verschwunden „seit dem letzten Foto“ wählbar.'],

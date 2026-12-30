@@ -22,10 +22,11 @@ import { healExact, fadeExact, onsetKnown } from './healing.js';
 
 // 3.10.0: Zinksalbe und Pickel-Patches kommen nur auf einzelne, schon vorhandene Pickel. Fürs ganze
 // Gesicht (Einflüsse, „Davor“, neue Produkte, Reizquellen) zählen sie daher nicht.
+// 3.13.0: Ausnahme: Zinksalbe „Auf ganzem Gesicht verteilt“ (whole) zählt wie jedes andere Produkt.
 export function faceSessions(sessions, productsById) {
   return sessions.map((s) => {
     const ps = s.products || [];
-    const keep = ps.filter((e) => !isSpotProduct(productsById.get(e.id)));
+    const keep = ps.filter((e) => e.whole || !isSpotProduct(productsById.get(e.id)));
     return keep.length === ps.length ? s : { ...s, products: keep };
   });
 }
@@ -1002,7 +1003,7 @@ export async function computeReport() {
   for (const p of live) if (p.zone) zonesCount[p.zone] = (zonesCount[p.zone] || 0) + 1;
 
   const productsById = new Map(products.map((p) => [p.id, p]));
-  const firstUseMap = firstUse(sessions);
+  const firstUseMap = firstUse(sessionsAll);
   const events = [];
   for (const m of maps.filter((x) => dayDiff(x.date, today) <= 14)) {
     const ir = irritationForMap(maps, m);

@@ -441,7 +441,7 @@ VIEWS.heute = async () => {
   if (photos.length) {
     const days = await db.getAll('days');
     const faceSes = (await import('./analysis.js')).faceSessions(sessions, prodById);
-    h += await mapCardHtml(date, slot, photos, { days, sessions: faceSes, productsById: prodById, firstUseMap: firstUse(faceSes) });
+    h += await mapCardHtml(date, slot, photos, { days, sessions: faceSes, productsById: prodById, firstUseMap: firstUse(sessions) });
   }
 
   // Pflege
@@ -473,8 +473,9 @@ VIEWS.heute = async () => {
       h += `<div class="prod-rows">${shown.map((p) => {
         const n = order.get(p.id);
         const spot = isSpotProduct(p);
-        const k = entryOf.get(p.id)?.spots?.length || 0;
-        const sub = spot ? (n ? (k === 1 ? '1 Stelle' : `${k} Stellen`) : 'Stellen auf der Karte antippen') : '';
+        const ent = entryOf.get(p.id), k = ent?.spots?.length || 0;
+        const sub = spot ? (n ? (ent.whole ? 'ganzes Gesicht' : k === 1 ? '1 Stelle' : `${k} Stellen`)
+          : p.type === 'Zinksalbe' ? 'Stellen antippen oder ganzes Gesicht' : 'Stellen auf der Karte antippen') : '';
         return `<button class="prod-row ${n ? 'on' : ''}" data-action="prod-toggle" data-id="${p.id}">
           <span class="num">${n || ''}</span><span class="nm">${esc(p.name)}${sub ? `<span class="sub">${sub}</span>` : ''}</span>${p.favorite ? '<span class="star">★</span>' : ''}</button>`;
       }).join('')}</div>`;
@@ -639,7 +640,7 @@ actions['prod-same'] = async (el) => {
   if (!from) return;
   const s = await getSession(state.date, state.slot);
   const now = Date.now();
-  s.products = from.products.map((e, i) => ({ id: e.id, at: now + i, ...(e.spots ? { spots: e.spots.map((x) => ({ ...x })) } : {}) }));
+  s.products = from.products.map((e, i) => ({ id: e.id, at: now + i, ...(e.spots ? { spots: e.spots.map((x) => ({ ...x })) } : {}), ...(e.whole ? { whole: true } : {}) }));
   s.water = !!from.water;
   await saveSession(s);
   render();
@@ -652,20 +653,29 @@ async function openSpots(s, prod) {
   maps.sort((a, b) => (a.date + (a.slot === 'abend' ? 1 : 0)).localeCompare(b.date + (b.slot === 'abend' ? 1 : 0)));
   const map = maps.find((m) => m.sessionId === s.id) || maps.at(-1);
   const i = s.products.findIndex((e) => e.id === prod.id);
-  const save = async (spots) => {
+  const save = async (spots, { whole = false } = {}) => {
     const cur = await getSession(s.date, s.slot);
     const j = cur.products.findIndex((e) => e.id === prod.id);
-    if (j >= 0) cur.products[j] = { ...cur.products[j], spots };
-    else cur.products.push({ id: prod.id, at: Date.now(), spots });
+    const ent = j >= 0 ? { ...cur.products[j], spots } : { id: prod.id, at: Date.now(), spots };
+    if (whole) ent.whole = true; else delete ent.whole;
+    if (j >= 0) cur.products[j] = ent; else cur.products.push(ent);
     await saveSession(cur);
   };
   if (!map) {
     // ohne Gesichtskarte: nur an/aus
     const cur = await getSession(s.date, s.slot);
     const j = cur.products.findIndex((e) => e.id === prod.id);
-    if (j >= 0) cur.products.splice(j, 1); else cur.products.push({ id: prod.id, at: Date.now() });
+    if (j >= 0) { cur.products.splice(j, 1); await saveSession(cur); render(); return; }
+    // 3.13.0: Zinksalbe – ganzes Gesicht oder einzelne Pickel?
+    let whole = false;
+    if (prod.type === 'Zinksalbe') {
+      const c = await choiceDialog('Zinksalbe – wo?', [{ key: 'whole', label: 'Auf ganzem Gesicht verteilt' }, { key: 'spot', label: 'Nur auf einzelne Pickel' }]);
+      if (!c) return;
+      whole = c === 'whole';
+    }
+    cur.products.push({ id: prod.id, at: Date.now(), ...(whole ? { whole: true } : {}) });
     await saveSession(cur);
-    if (j < 0) toast('Noch keine Gesichtskarte – Stellen lassen sich nach der ersten Fotoserie eintragen', 3500);
+    if (!whole) toast('Noch keine Gesichtskarte – Stellen lassen sich nach der ersten Fotoserie eintragen', 3500);
     render();
     return;
   }
@@ -677,6 +687,7 @@ async function openSpots(s, prod) {
     sub: map.sessionId === s.id ? '' : `Karte vom ${fmtDayShort(map.date)} ${map.slot === 'morgen' ? 'morgens' : 'abends'}`,
     mapUrl: url, kind: prod.type, items: [...marks, ...active],
     spots: i >= 0 ? s.products[i].spots || [] : [],
+    whole: i >= 0 && !!s.products[i].whole,
     canRemove: i >= 0,
     onSave: save,
     onRemove: async () => {
@@ -1443,7 +1454,8 @@ async function influenceHtml(rep, photos, products) {
   const suggestions = (await import('./analysis.js')).suggestionsForAnalysis(await db.getAll('suggestions'), state.settings);
   const inf = influenceReport({ sessions: L.sessions, days: L.days, photos, pimples: L.pimples, suggestions, products, maps: L.maps, settings: state.settings });
   // Abheilen: mit allen Einträgen (auch Zinksalbe/Patches mit ihren Stellen)
-  const heal = healingReport({ pimples: L.pimples, sessions: await db.getAll('sessions'), products, maps: L.maps, days: L.days, suggestions });
+  const allSessions = await db.getAll('sessions');
+  const heal = healingReport({ pimples: L.pimples, sessions: allSessions, products, maps: L.maps, days: L.days, suggestions });
   const span = Math.max(inf.span || 0, heal.span || 0);
   let h = `<section class="card"><div class="card-head"><div class="card-title">Was mit Pickeln zusammenhängt</div>
     <div class="card-sub">${span ? `${span} Tage` : ''}</div></div>`;
@@ -1454,10 +1466,14 @@ async function influenceHtml(rep, photos, products) {
 
   // 3.11.0: je Produkt/Gewohnheit beide Fragen – weniger neue Pickel? schneller abgeheilt?
   const items = new Map();
+  const wholeUsed = new Set();
+  for (const ses of allSessions) for (const e of ses.products || []) if (e.whole) wholeUsed.add(e.id);
   const get = (x) => {
     if (!items.has(x.id)) items.set(x.id, { id: x.id, label: x.label, kind: x.kind, product: x.product || null });
     const it = items.get(x.id);
     if (x.kind === 'spot') it.kind = 'spot';
+    // 3.13.0: Zinksalbe, die auch auf dem ganzen Gesicht verteilt wurde, zählt für neue Pickel
+    if (String(it.id).startsWith('p:') && wholeUsed.has(String(it.id).slice(2))) it.face = true;
     return it;
   };
   if (inf.status !== 'wenig') {
@@ -1467,7 +1483,7 @@ async function influenceHtml(rep, photos, products) {
   for (const r of heal.rows) get(r).heal = r;
   for (const x of heal.skipped) get(x).healSkip = x;
 
-  const firstUseMap = kn.firstUse(L.sessions);
+  const firstUseMap = kn.firstUse(allSessions);
   const lastDate = L.maps.map((m) => m.date).sort().at(-1);
   const done = [], open = [];
   const openKey = (kind, label) => `${kind === 'tag' ? 1 : 0}${label}`;
@@ -1489,7 +1505,7 @@ async function influenceHtml(rep, photos, products) {
     // aufgeklappt: beide Fragen mit Bereich bzw. Grund
     let body = '';
     const neuTitle = it.kind === 'reinigung' ? 'Neue Pickel (statt nur Wasser)' : 'Neue Pickel';
-    if (it.kind !== 'spot') {
+    if (it.kind !== 'spot' || it.face) {
       body += `<div class="sub-title">${neuTitle}</div>`;
       if (r) body += wins.map((w) => infLine(win[w], r[w])).join('');
       else body += `<div class="reason">${esc(it.infSkip?.why || (inf.status === 'wenig' ? 'noch zu wenig Daten' : 'noch nicht auswertbar'))}</div>`;
@@ -1515,8 +1531,8 @@ async function influenceHtml(rep, photos, products) {
   h += done.join('') + open.map((o) => o.html).join('');
   if (!items.size && inf.status !== 'wenig') h += `<p class="hint">Noch keine Produkte eingetragen.</p>`;
   h += `<details class="fold"><summary class="small muted">So wird gerechnet</summary><div class="fold-body hint small">
-    <b>Neue Pickel:</b> Gezählt werden die neu markierten Pickel je Fotoserie, getrennt nach Tag (Morgen- bis Abendfoto) und Nacht. Morgenpflege, Rasur, Sport und Zucker zählen für den Tag, die Abendpflege für die Nacht. Alles wird gemeinsam betrachtet; ein allgemeiner Trend wird herausgerechnet. Die erste geprüfte Serie ist der Ausgangsstand. Fehlende Einträge gelten als unbekannt, nicht als „nichts“. Auswertbar ist ein Produkt, wenn es morgens oder abends mindestens 3 Zeiträume mit und 3 ohne gibt.<br><br>
-    <b>Abheilen:</b> Jeder Pickel wird Tag für Tag verfolgt, bis er als abgeheilt markiert ist; noch nicht abgeheilte zählen bis zur letzten Fotoserie mit. Verglichen wird die Chance, an einem Tag abzuheilen, je nachdem, was am Tag davor oder am selben Tag benutzt wurde – Zinksalbe und Patches nur, wenn ihre Stelle auf dem Pickel liegt. Das Alter des Pickels wird berücksichtigt. Die Tage sind grob aus der mittleren Abheildauer umgerechnet. Gerechnet wird ab ${HEAL_TOTAL_TXT} abgeheilten Pickeln und je Produkt 3 Abheilungen mit und 3 ohne. Große Pickel heilen von sich aus langsamer – das wird über „Großer Pickel“ berücksichtigt (Pickel ohne Größenangabe zählen als unbekannt). Wird jeder große Pickel behandelt, fehlt bei den großen der Vergleich.</div></details>`;
+    <b>Neue Pickel:</b> Gezählt werden die neu markierten Pickel je Fotoserie, getrennt nach Tag (Morgen- bis Abendfoto) und Nacht. Morgenpflege, Rasur, Sport und Zucker zählen für den Tag, die Abendpflege für die Nacht. Alles wird gemeinsam betrachtet; ein allgemeiner Trend wird herausgerechnet. Die erste geprüfte Serie ist der Ausgangsstand. Fehlende Einträge gelten als unbekannt, nicht als „nichts“. Auswertbar ist ein Produkt, wenn es morgens oder abends mindestens 3 Zeiträume mit und 3 ohne gibt. Zinksalbe zählt hier nur, wenn sie auf dem ganzen Gesicht verteilt wurde; Patches gar nicht.<br><br>
+    <b>Abheilen:</b> Jeder Pickel wird Tag für Tag verfolgt, bis er als abgeheilt markiert ist; noch nicht abgeheilte zählen bis zur letzten Fotoserie mit. Verglichen wird die Chance, an einem Tag abzuheilen, je nachdem, was am Tag davor oder am selben Tag benutzt wurde – Zinksalbe und Patches nur, wenn ihre Stelle auf dem Pickel liegt oder die Zinksalbe auf dem ganzen Gesicht verteilt wurde. Das Alter des Pickels wird berücksichtigt. Die Tage sind grob aus der mittleren Abheildauer umgerechnet. Gerechnet wird ab ${HEAL_TOTAL_TXT} abgeheilten Pickeln und je Produkt 3 Abheilungen mit und 3 ohne. Große Pickel heilen von sich aus langsamer – das wird über „Großer Pickel“ berücksichtigt (Pickel ohne Größenangabe zählen als unbekannt). Wird jeder große Pickel behandelt, fehlt bei den großen der Vergleich.</div></details>`;
   h += LEGEND + `</section>`;
   return h;
 }
@@ -1568,7 +1584,7 @@ VIEWS.auswertung = async () => {
   const P = rep.pimples;
 
   const productsById = new Map(products.map((p) => [p.id, p]));
-  const firstUseMap = kn.firstUse(sessions);
+  const firstUseMap = kn.firstUse(sessionsAll);
   const when = (date, slot) => `${fmtDayShort(date)} ${SLOT_LABEL[slot] || ''}`;
 
   // ---- Pickel: Stand, was mit neuen Pickeln zusammenhängt, auffällige Fotoserien ----

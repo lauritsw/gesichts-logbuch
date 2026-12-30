@@ -75,11 +75,12 @@ export function healingReport({ pimples, sessions, products, maps, days = [], su
     for (const e of ps) {
       const pr = byId.get(e.id);
       if (!pr) continue;
-      if (isSpotProduct(pr)) {
+      if (isSpotProduct(pr) && !e.whole) {
         spotUsed.add(pr.id);
         if (!spotByDay.has(dn)) spotByDay.set(dn, []);
         spotByDay.get(dn).push({ id: pr.id, spots: e.spots || [] });
-      } else {
+      } else { // 3.13.0: Zinksalbe auf dem ganzen Gesicht → auf jedem Pickel
+        if (isSpotProduct(pr)) spotUsed.add(pr.id);
         if (!faceByDay.has(dn)) faceByDay.set(dn, new Set());
         faceByDay.get(dn).add(pr.id);
       }
